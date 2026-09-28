@@ -130,6 +130,7 @@ export type ScenarioId =
   | "jump"
   | "landing"
   | "wheelie"
+  | "crash"
   | "sandbox";
 
 export type SandboxInputs = {

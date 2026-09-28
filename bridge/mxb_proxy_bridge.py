@@ -30,6 +30,8 @@ from ctypes import (
 )
 
 PROXY_NAME = "Local\\MXBProxyObject"
+# PiBoSo accelerations are m/s^2. Force Studio treats accelG as G.
+G = 9.80665
 
 
 class SPluginsBikeEvent_t(Structure):
@@ -185,9 +187,9 @@ def packet_from_proxy(proxy: SProxyData_t) -> dict:
                 "z": float(data.m_fVelocityZ),
             },
             "accelG": {
-                "x": float(data.m_fAccelerationX),
-                "y": float(data.m_fAccelerationY),
-                "z": float(data.m_fAccelerationZ),
+                "x": float(data.m_fAccelerationX) / G,
+                "y": float(data.m_fAccelerationY) / G,
+                "z": float(data.m_fAccelerationZ) / G,
             },
             "yaw": float(data.m_fYaw),
             "pitch": float(data.m_fPitch),

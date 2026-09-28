@@ -4,24 +4,35 @@ import { Canvas } from "@react-three/fiber";
 import { ContactShadows, Environment, Grid, OrbitControls, PerspectiveCamera } from "@react-three/drei";
 import { MotocrossBike } from "@/components/visualizer/motocross-bike";
 import { ForceArrows } from "@/components/visualizer/force-arrows";
+import { MotionRig } from "@/components/visualizer/motion-rig";
+import type { RigPose } from "@/lib/mxb/motion";
+import type { RiderPose } from "@/lib/mxb/rider";
 import type { ForceId, ForceModel, Telemetry } from "@/lib/mxb/types";
+
+const DEG = Math.PI / 180;
 
 export function BikeCanvas({
   telemetry,
   model,
   hidden,
   inspect,
+  pose,
+  rider,
+  engaged,
 }: {
   telemetry: Telemetry;
   model: ForceModel;
   hidden: Set<ForceId>;
   inspect: boolean;
+  pose: RigPose;
+  rider: RiderPose;
+  engaged: boolean;
 }) {
   return (
     <Canvas shadows dpr={[1, 2]} gl={{ antialias: true }}>
       <color attach="background" args={["#120e0b"]} />
       <fog attach="fog" args={["#120e0b", 8, 22]} />
-      <PerspectiveCamera makeDefault position={[3.4, 1.6, 3.8]} fov={38} />
+      <PerspectiveCamera makeDefault position={[4.8, 2.15, 5.2]} fov={38} />
       <ambientLight intensity={0.35} />
       <directionalLight
         position={[4, 8, 3]}
@@ -33,8 +44,8 @@ export function BikeCanvas({
       <Environment preset="warehouse" environmentIntensity={0.35} />
 
       <group position={[0, 0, 0]}>
-        <mesh rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
-          <circleGeometry args={[6, 48]} />
+        <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -1.08, 0]} receiveShadow>
+          <circleGeometry args={[7, 48]} />
           <meshStandardMaterial color="#292018" roughness={0.95} />
         </mesh>
         <Grid
@@ -45,13 +56,21 @@ export function BikeCanvas({
           sectionSize={2}
           sectionThickness={1.1}
           sectionColor="#7c4a1e"
-          fadeDistance={10}
+          fadeDistance={12}
           fadeStrength={1.4}
-          position={[0, 0.002, 0]}
+          position={[0, -1.07, 0]}
         />
-        <MotocrossBike telemetry={telemetry} />
-        <ForceArrows forces={model.forces} massKg={model.massKg} hidden={hidden} />
-        {model.airborne ? null : <ContactShadows opacity={0.45} scale={8} blur={2.2} far={2.5} />}
+        <MotionRig pose={pose}>
+          <MotocrossBike telemetry={telemetry} rider={rider} engaged={engaged} />
+          <ForceArrows
+            forces={model.forces}
+            massKg={model.massKg}
+            hidden={hidden}
+            pitch={pose.pitch * DEG}
+            roll={pose.roll * DEG}
+          />
+        </MotionRig>
+        <ContactShadows opacity={0.4} scale={10} blur={2.4} far={3} position={[0, -1.06, 0]} />
       </group>
 
       <OrbitControls
@@ -59,9 +78,9 @@ export function BikeCanvas({
         enableZoom
         enableRotate={inspect}
         maxPolarAngle={Math.PI / 2 - 0.04}
-        minDistance={2.4}
-        maxDistance={9}
-        target={[0, 0.7, 0]}
+        minDistance={2.6}
+        maxDistance={14}
+        target={[0, 0.35, 0]}
       />
     </Canvas>
   );

@@ -19,6 +19,10 @@ import { Switch } from "@/components/ui/switch";
 import { DEFAULT_EVENT, DEFAULT_SANDBOX, restTelemetry } from "@/lib/mxb/defaults";
 import { SCENARIOS, telemetryForScenario } from "@/lib/mxb/demo";
 import { FORCE_META, buildForceModel, formatG, formatNewtons, speedKph } from "@/lib/mxb/forces";
+import { ACTUATOR_LIMIT, ACTUATOR_META } from "@/lib/mxb/motion";
+import { neutralRider } from "@/lib/mxb/rider";
+import { createSim, stepSim, type SimView } from "@/lib/mxb/sim";
+import { normalizeTelemetry } from "@/lib/mxb/units";
 import type {
   BikeEvent,
   ForceId,
@@ -100,6 +104,28 @@ function NumberSlider({
   );
 }
 
+type Snapshot = {
+  telemetry: Telemetry;
+  view: SimView;
+};
+
+function restingSnapshot(): Snapshot {
+  return {
+    telemetry: restTelemetry(),
+    view: {
+      pose: { yaw: 0, surge: 0, sway: 0, heave: 0, pitch: 0, roll: 0 },
+      crash: {
+        phase: "riding",
+        crashed: false,
+        reasons: [],
+        separation: 0,
+        throwDir: { x: 0, y: 0, z: 0 },
+      },
+      rider: neutralRider(),
+    },
+  };
+}
+
 export function MxForceStudio() {
   const [mode, setMode] = useState<SourceMode>("demo");
   const [scenario, setScenario] = useState<ScenarioId>("launch");
@@ -108,9 +134,32 @@ export function MxForceStudio() {
   const [hidden, setHidden] = useState<Set<ForceId>>(new Set(["aero", "gyro"]));
   const [livePacket, setLivePacket] = useState<LivePacket | null>(null);
   const [liveOk, setLiveOk] = useState(false);
-  const [clock, setClock] = useState(0);
   const [inspect, setInspect] = useState(true);
+  const [snapshot, setSnapshot] = useState<Snapshot>(restingSnapshot);
   const clockRef = useRef(0);
+  const simRef = useRef(createSim());
+  const resetRef = useRef(`${mode}:${scenario}`);
+  const inputsRef = useRef({
+    mode,
+    scenario,
+    playing,
+    sandbox,
+    liveOk,
+    livePacket,
+    resetKey: `${mode}:${scenario}`,
+  });
+
+  useEffect(() => {
+    inputsRef.current = {
+      mode,
+      scenario,
+      playing,
+      sandbox,
+      liveOk,
+      livePacket,
+      resetKey: `${mode}:${scenario}`,
+    };
+  }, [mode, scenario, playing, sandbox, liveOk, livePacket]);
 
   useEffect(() => {
     let frame = 0;
@@ -118,15 +167,31 @@ export function MxForceStudio() {
     const tick = (now: number) => {
       const dt = Math.min(0.05, (now - last) / 1000);
       last = now;
-      if (playing && mode !== "live") {
-        clockRef.current += dt;
-        setClock(clockRef.current);
+      const input = inputsRef.current;
+      if (input.resetKey !== resetRef.current) {
+        resetRef.current = input.resetKey;
+        simRef.current = createSim();
+        clockRef.current = 0;
       }
+      if (input.playing && input.mode !== "live") clockRef.current += dt;
+      const raw: Telemetry =
+        input.mode === "live"
+          ? input.liveOk && input.livePacket
+            ? input.livePacket.telemetry
+            : restTelemetry({ rpm: 0, wheelMaterial: [0, 0] })
+          : telemetryForScenario(
+              input.mode === "sandbox" ? "sandbox" : input.scenario,
+              clockRef.current,
+              input.sandbox,
+            );
+      const telemetry = normalizeTelemetry(raw);
+      const view = stepSim(simRef.current, telemetry, dt);
+      setSnapshot({ telemetry, view });
       frame = requestAnimationFrame(tick);
     };
     frame = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(frame);
-  }, [playing, mode]);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -153,17 +218,9 @@ export function MxForceStudio() {
     };
   }, []);
 
-  const demoTelemetry = useMemo(
-    () => telemetryForScenario(mode === "sandbox" ? "sandbox" : scenario, clock, sandbox),
-    [mode, scenario, clock, sandbox],
-  );
-
   const usingLive = Boolean(mode === "live" && liveOk && livePacket);
-  const telemetry: Telemetry = usingLive && livePacket
-    ? livePacket.telemetry
-    : mode === "live"
-      ? restTelemetry({ rpm: 0, wheelMaterial: [0, 0] })
-      : demoTelemetry;
+  const telemetry = snapshot.telemetry;
+  const { pose, crash, rider } = snapshot.view;
   const event: BikeEvent = usingLive && livePacket ? livePacket.event : DEFAULT_EVENT;
   const model = useMemo(() => buildForceModel(telemetry, event), [telemetry, event]);
 
@@ -190,7 +247,7 @@ export function MxForceStudio() {
             MX Bikes · 250F Force Studio
           </p>
           <h1 className="text-lg font-semibold tracking-tight md:text-xl">
-            Static 250, live forces
+            250F forces on a six-joint rig
           </h1>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -207,7 +264,15 @@ export function MxForceStudio() {
 
       <div className="grid min-h-0 flex-1 lg:grid-cols-[minmax(0,1fr)_22rem]">
         <section className="relative min-h-[52vh] border-b border-border lg:border-r lg:border-b-0">
-          <BikeCanvas telemetry={telemetry} model={model} hidden={hidden} inspect={inspect} />
+          <BikeCanvas
+            telemetry={telemetry}
+            model={model}
+            hidden={hidden}
+            inspect={inspect}
+            pose={pose}
+            rider={rider}
+            engaged={crash.phase === "riding"}
+          />
 
           <div className="pointer-events-none absolute inset-x-0 top-0 flex flex-wrap gap-2 p-3 md:p-4">
             <HudChip label="Speed" value={`${speedKph(telemetry.speedMs).toFixed(0)} km/h`} />
@@ -218,6 +283,17 @@ export function MxForceStudio() {
             <HudChip label="Lat G" value={formatG(telemetry.accelG.x)} />
             <HudChip label="Vert G" value={formatG(telemetry.accelG.y)} />
             {model.airborne ? <HudChip label="Contact" value="Airborne" warn /> : null}
+            <HudChip
+              label="Rig"
+              value={
+                crash.phase === "homing"
+                  ? "Homing"
+                  : crash.phase === "holding"
+                    ? "At base"
+                    : "Tracking"
+              }
+              warn={crash.crashed}
+            />
           </div>
 
           <div className="absolute right-3 bottom-3 flex gap-2 md:right-4 md:bottom-4">
@@ -414,6 +490,37 @@ export function MxForceStudio() {
                 </div>
               ) : null}
 
+              <div className="grid gap-2">
+                <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
+                  Motion rig
+                </p>
+                <p className="text-xs leading-5 text-muted-foreground">
+                  Six joints, one actuator each, stacked from the floor up: yaw, surge, sway,
+                  heave, pitch, roll. A four-post deck only spans heave, pitch, and roll — the
+                  fourth post is fixed by the other three — and it cannot surge, sway, or yaw.
+                  These joints are in series, not a hexapod.
+                </p>
+                <p className={`text-xs font-medium ${crash.crashed ? "text-amber-300" : "text-foreground"}`}>
+                  {crash.phase === "homing"
+                    ? "Crash — driving every actuator back to base"
+                    : crash.phase === "holding"
+                      ? "Holding at base until the bike is upright"
+                      : "Tracking the bike"}
+                  {crash.reasons.length ? ` · ${crash.reasons.join(", ")}` : ""}
+                </p>
+                <div className="grid gap-2">
+                  {ACTUATOR_META.map((actuator) => (
+                    <ActuatorBar
+                      key={actuator.id}
+                      name={actuator.name}
+                      value={pose[actuator.id]}
+                      limit={ACTUATOR_LIMIT[actuator.id]}
+                      unit={actuator.unit}
+                    />
+                  ))}
+                </div>
+              </div>
+
               <Separator />
 
               <div className="grid gap-2">
@@ -468,6 +575,36 @@ export function MxForceStudio() {
           </ScrollArea>
         </aside>
       </div>
+    </div>
+  );
+}
+
+function ActuatorBar({
+  name,
+  value,
+  limit,
+  unit,
+}: {
+  name: string;
+  value: number;
+  limit: number;
+  unit: string;
+}) {
+  const fraction = Math.min(1, Math.max(-1, value / limit));
+  const shown = unit === "m" ? `${(value * 100).toFixed(1)} cm` : `${value.toFixed(1)}${unit}`;
+  return (
+    <div className="grid gap-1">
+      <span className="flex items-center justify-between text-xs text-muted-foreground">
+        <span>{name}</span>
+        <span className="font-mono text-foreground">{shown}</span>
+      </span>
+      <span className="relative h-1.5 overflow-hidden rounded-full bg-muted">
+        <span className="absolute top-0 left-1/2 h-full w-px bg-white/30" />
+        <span
+          className="absolute top-0 h-full w-1.5 rounded-full bg-amber-400"
+          style={{ left: `calc(50% + ${fraction * 50}% - 3px)` }}
+        />
+      </span>
     </div>
   );
 }

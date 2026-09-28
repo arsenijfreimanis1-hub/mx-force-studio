@@ -6,6 +6,7 @@ import * as THREE from "three";
 import { Text } from "@react-three/drei";
 import type { Telemetry } from "@/lib/mxb/types";
 import { FRONT_R, REAR_R, REAR_Z } from "@/lib/mxb/defaults";
+import { gripLocal, type RiderPose } from "@/lib/mxb/rider";
 
 function metal(color: string, extras: THREE.MeshStandardMaterialParameters = {}) {
   return <meshStandardMaterial color={color} metalness={0.72} roughness={0.32} {...extras} />;
@@ -58,18 +59,27 @@ function KnobbyTire({
   );
 }
 
-export function MotocrossBike({ telemetry }: { telemetry: Telemetry }) {
+export function MotocrossBike({
+  telemetry,
+  rider,
+  engaged,
+}: {
+  telemetry: Telemetry;
+  rider: RiderPose;
+  engaged: boolean;
+}) {
   const frontSpin = useRef<THREE.Group>(null);
   const rearSpin = useRef<THREE.Group>(null);
   const angle = useRef({ f: 0, r: 0 });
 
-  const forkTravel = Math.max(0, 0.31 - telemetry.suspLength[0]);
-  const shockTravel = Math.max(0, 0.315 - telemetry.suspLength[1]);
-  const steer = THREE.MathUtils.degToRad(telemetry.steer);
-  const roll = THREE.MathUtils.degToRad(telemetry.roll);
-  const pitch = THREE.MathUtils.degToRad(telemetry.pitch);
+  const suspFront = engaged ? telemetry.suspLength[0] : 0.205;
+  const suspRear = engaged ? telemetry.suspLength[1] : 0.208;
+  const forkTravel = Math.max(0, 0.31 - suspFront);
+  const shockTravel = Math.max(0, 0.315 - suspRear);
+  const steer = rider.steer;
 
   useFrame((_, dt) => {
+    if (!engaged) return;
     angle.current.f += (telemetry.wheelSpeed[0] / FRONT_R) * dt;
     angle.current.r += (telemetry.wheelSpeed[1] / REAR_R) * dt;
     if (frontSpin.current) frontSpin.current.rotation.x = angle.current.f;
@@ -77,10 +87,9 @@ export function MotocrossBike({ telemetry }: { telemetry: Telemetry }) {
   });
 
   const swing = shockTravel * 0.55;
-  const riderLean = -roll * 0.15;
 
   return (
-    <group rotation={[pitch, 0, roll]}>
+    <group>
       <group position={[0, FRONT_R - forkTravel * 0.55, 0]}>
         {/* rear wheel */}
         <group position={[0, 0, REAR_Z]}>
@@ -264,43 +273,120 @@ export function MotocrossBike({ telemetry }: { telemetry: Telemetry }) {
           </group>
         </group>
 
-        {/* rider */}
-        <group position={[0, 0.82, -0.12]} rotation={[0.35 + pitch * 0.2, 0, riderLean]}>
-          <mesh position={[0, 0.16, 0.02]}>
-            <boxGeometry args={[0.22, 0.28, 0.16]} />
-            {metal("#0f172a", { metalness: 0.1, roughness: 0.65 })}
-          </mesh>
-          <mesh position={[0, 0.42, 0.04]}>
+        <RiderBody rider={rider} />
+      </group>
+    </group>
+  );
+}
+
+function Limb({
+  a,
+  b,
+  radius,
+  color,
+}: {
+  a: [number, number, number];
+  b: [number, number, number];
+  radius: number;
+  color: string;
+}) {
+  const start = new THREE.Vector3(...a);
+  const end = new THREE.Vector3(...b);
+  const delta = end.clone().sub(start);
+  const length = Math.max(delta.length(), 0.04);
+  const mid = start.clone().add(end).multiplyScalar(0.5);
+  const quat = new THREE.Quaternion().setFromUnitVectors(
+    new THREE.Vector3(0, 1, 0),
+    delta.normalize(),
+  );
+  return (
+    <mesh position={mid} quaternion={quat} castShadow>
+      <cylinderGeometry args={[radius, radius * 0.86, length, 8]} />
+      {metal(color, { metalness: 0.18, roughness: 0.58 })}
+    </mesh>
+  );
+}
+
+function shoulderAt(
+  hip: [number, number, number],
+  rider: RiderPose,
+  side: -1 | 1,
+): [number, number, number] {
+  const x = side * 0.16;
+  const y = 0.34;
+  const z = 0.04;
+  const cp = Math.cos(rider.torsoPitch);
+  const sp = Math.sin(rider.torsoPitch);
+  const y1 = y * cp - z * sp;
+  const z1 = y * sp + z * cp;
+  const cr = Math.cos(rider.torsoRoll);
+  const sr = Math.sin(rider.torsoRoll);
+  return [hip[0] + x * cr - y1 * sr, hip[1] + x * sr + y1 * cr, hip[2] + z1];
+}
+
+function RiderBody({ rider }: { rider: RiderPose }) {
+  const hip: [number, number, number] = [
+    rider.hip[0] + rider.throwOffset[0],
+    0.78 + rider.hip[1] + rider.throwOffset[1],
+    -0.08 + rider.hip[2] + rider.throwOffset[2],
+  ];
+  const lock = 1 - rider.separation;
+
+  return (
+    <group>
+      {([-1, 1] as const).map((side) => {
+        const grip = gripLocal(side, rider.steer);
+        const shoulder = shoulderAt(hip, rider, side);
+        const elbow: [number, number, number] = [
+          (shoulder[0] + grip[0]) / 2 + side * 0.04,
+          (shoulder[1] + grip[1]) / 2 - 0.11 * rider.elbowBend,
+          (shoulder[2] + grip[2]) / 2 - 0.03,
+        ];
+        const socket: [number, number, number] = [hip[0] + side * 0.08, hip[1] - 0.04, hip[2]];
+        const peg: [number, number, number] = [
+          side * 0.14 * lock + socket[0] * (1 - lock),
+          0.2 * lock + (socket[1] - 0.42) * (1 - lock),
+          -0.08 * lock + socket[2] * (1 - lock),
+        ];
+        const kneeX = side < 0 ? rider.leftKneeX : rider.rightKneeX;
+        const knee: [number, number, number] = [
+          kneeX * lock + (socket[0] + side * 0.06) * (1 - lock),
+          (socket[1] + peg[1]) / 2 + 0.02,
+          (socket[2] + peg[2]) / 2 + 0.06 + rider.kneeBend * 0.45,
+        ];
+        return (
+          <group key={side}>
+            <Limb a={shoulder} b={elbow} radius={0.04} color="#1d4ed8" />
+            <Limb a={elbow} b={grip} radius={0.035} color="#1e3a8a" />
+            <Limb a={socket} b={knee} radius={0.048} color="#1e3a5f" />
+            <Limb a={knee} b={peg} radius={0.04} color="#172554" />
+            <mesh position={peg}>
+              <boxGeometry args={[0.09, 0.06, 0.18]} />
+              {metal("#111827", { metalness: 0.2, roughness: 0.6 })}
+            </mesh>
+          </group>
+        );
+      })}
+      <group
+        position={hip}
+        rotation={[
+          rider.torsoPitch + rider.tumble * 1.15,
+          rider.tumble * 0.7,
+          rider.torsoRoll + rider.throwOffset[0] * rider.tumble,
+        ]}
+      >
+        <mesh position={[0, 0.2, 0.02]} castShadow>
+          <boxGeometry args={[0.24, 0.32, 0.16]} />
+          {metal("#0f172a", { metalness: 0.12, roughness: 0.62 })}
+        </mesh>
+        <group position={[0, 0.44, 0.04]} rotation={[-0.15, 0, rider.headRoll]}>
+          <mesh castShadow>
             <sphereGeometry args={[0.11, 16, 16]} />
             {metal("#e2e8f0", { metalness: 0.4, roughness: 0.35 })}
           </mesh>
-          <mesh position={[0, 0.44, 0.12]}>
-            <boxGeometry args={[0.14, 0.06, 0.04]} />
+          <mesh position={[0, 0.01, 0.09]}>
+            <boxGeometry args={[0.15, 0.055, 0.04]} />
             {metal("#082f49", { roughness: 0.2, metalness: 0.3, transparent: true, opacity: 0.55 })}
-          </mesh>
-          <mesh position={[0.16, 0.08, 0.22]} rotation={[-0.9, 0.2, 0.4]}>
-            <boxGeometry args={[0.07, 0.07, 0.38]} />
-            {metal("#1d4ed8", { metalness: 0.2 })}
-          </mesh>
-          <mesh position={[-0.16, 0.08, 0.22]} rotation={[-0.9, -0.2, -0.4]}>
-            <boxGeometry args={[0.07, 0.07, 0.38]} />
-            {metal("#1d4ed8", { metalness: 0.2 })}
-          </mesh>
-          <mesh position={[0.1, -0.22, 0.02]} rotation={[0.6, 0, 0.15]}>
-            <boxGeometry args={[0.08, 0.32, 0.1]} />
-            {metal("#1e3a5f", { metalness: 0.15 })}
-          </mesh>
-          <mesh position={[-0.1, -0.22, 0.02]} rotation={[0.6, 0, -0.15]}>
-            <boxGeometry args={[0.08, 0.32, 0.1]} />
-            {metal("#1e3a5f", { metalness: 0.15 })}
-          </mesh>
-          <mesh position={[0.12, -0.4, 0.12]} rotation={[0.2, 0, 0]}>
-            <boxGeometry args={[0.09, 0.08, 0.22]} />
-            {metal("#111827")}
-          </mesh>
-          <mesh position={[-0.12, -0.4, 0.12]} rotation={[0.2, 0, 0]}>
-            <boxGeometry args={[0.09, 0.08, 0.22]} />
-            {metal("#111827")}
           </mesh>
         </group>
       </group>

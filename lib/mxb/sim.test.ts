@@ -1,0 +1,281 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { DEFAULT_SANDBOX, restTelemetry } from "./defaults";
+import { SCENARIOS, telemetryForScenario } from "./demo";
+import { buildForceModel } from "./forces";
+import { ACTUATOR_LIMIT } from "./motion";
+import { riderPose } from "./rider";
+import { createSim, stepSim } from "./sim";
+import type { Telemetry } from "./types";
+
+function run(telemetry: Telemetry, seconds: number, dt = 0.02) {
+  const sim = createSim();
+  let view = stepSim(sim, telemetry, 0);
+  const steps = Math.round(seconds / dt);
+  for (let i = 0; i < steps; i++) view = stepSim(sim, telemetry, dt);
+  return view;
+}
+
+test("parked rig stays at base and does not crash", () => {
+  const view = run(restTelemetry(), 2);
+  assert.equal(view.crash.phase, "riding");
+  assert.ok(Math.abs(view.pose.roll) < 0.5);
+  assert.ok(Math.abs(view.pose.pitch) < 0.5);
+  assert.ok(Math.abs(view.pose.heave) < 0.01);
+  assert.ok(Math.abs(view.pose.surge) < 0.01);
+});
+
+test("steady lean is carried by the roll joint, not by sway", () => {
+  const roll = 32;
+  const view = run(
+    restTelemetry({
+      roll,
+      speedMs: 14,
+      accelG: { x: -Math.tan((roll * Math.PI) / 180), y: 1.05, z: 0.05 },
+      throttle: 0.5,
+      gear: 3,
+      wheelSpeed: [14, 14],
+    }),
+    2,
+  );
+  assert.equal(view.crash.phase, "riding");
+  assert.ok(Math.abs(view.pose.roll - roll) < 1.5, `roll ${view.pose.roll}`);
+  assert.ok(Math.abs(view.pose.sway) < 0.012, `sway ${view.pose.sway}`);
+});
+
+test("a whip in the air is not a crash, and roll stops at the joint limit", () => {
+  const view = run(
+    restTelemetry({
+      roll: 88,
+      pitch: 40,
+      accelG: { x: 0.1, y: 0.05, z: 0.02 },
+      wheelMaterial: [0, 0],
+      speedMs: 18,
+      wheelSpeed: [16, 16],
+    }),
+    1.2,
+  );
+  assert.equal(view.crash.crashed, false);
+  assert.ok(Math.abs(view.pose.roll - ACTUATOR_LIMIT.roll) < 1);
+});
+
+test("a tip-over on the ground homes every actuator", () => {
+  const view = run(
+    restTelemetry({
+      roll: 86,
+      rollRate: 40,
+      accelG: { x: -0.4, y: 1.1, z: 0 },
+      speedMs: 8,
+      wheelSpeed: [8, 8],
+    }),
+    1.2,
+  );
+  assert.equal(view.crash.crashed, true);
+  assert.equal(view.crash.phase, "holding");
+  assert.ok(view.crash.reasons.includes("tipped over"));
+  for (const value of Object.values(view.pose)) {
+    assert.ok(Math.abs(value) < 0.5, `actuator ${value}`);
+  }
+});
+
+test("the game crashed flag homes the rig even if the bike still looks upright", () => {
+  const view = run(restTelemetry({ crashed: true, speedMs: 6, wheelSpeed: [6, 6] }), 1);
+  assert.equal(view.crash.phase, "holding");
+  assert.ok(view.crash.reasons.includes("rider off the bike"));
+  assert.ok(Math.abs(view.pose.pitch) < 0.5);
+  assert.ok(Math.abs(view.pose.roll) < 0.5);
+});
+
+test("after the bike is upright again the rig leaves base and tracks", () => {
+  const sim = createSim();
+  const crashed = restTelemetry({ roll: 86, speedMs: 8, wheelSpeed: [8, 8] });
+  for (let i = 0; i < 60; i++) stepSim(sim, crashed, 0.02);
+  const upright = restTelemetry({ roll: 12, speedMs: 8, wheelSpeed: [8, 8], gear: 2, throttle: 0.3 });
+  let view = stepSim(sim, upright, 0.02);
+  for (let i = 0; i < 80; i++) view = stepSim(sim, upright, 0.02);
+  assert.equal(view.crash.phase, "riding");
+  assert.ok(view.pose.roll > 8, `roll resumed at ${view.pose.roll}`);
+});
+
+test("longitudinal acceleration washes out of surge and remains as pitch tilt", () => {
+  const sim = createSim();
+  const sample = restTelemetry({
+    accelG: { x: 0, y: 1, z: 0.8 },
+    speedMs: 12,
+    wheelSpeed: [12, 12],
+    gear: 2,
+    throttle: 0.8,
+  });
+  let early = stepSim(sim, sample, 0.02);
+  for (let i = 0; i < 10; i++) early = stepSim(sim, sample, 0.02);
+  assert.ok(early.pose.surge > 0.01, `onset surge ${early.pose.surge}`);
+  let late = early;
+  for (let i = 0; i < 200; i++) late = stepSim(sim, sample, 0.02);
+  assert.ok(Math.abs(late.pose.surge) < 0.015, `washed surge ${late.pose.surge}`);
+  assert.ok(late.pose.pitch > 5, `tilt pitch ${late.pose.pitch}`);
+  assert.equal(late.pose.roll, 0);
+});
+
+test("leaving the ground drops the heave joint", () => {
+  const sim = createSim();
+  const ground = restTelemetry();
+  for (let i = 0; i < 30; i++) stepSim(sim, ground, 0.02);
+  const air = restTelemetry({
+    accelG: { x: 0, y: 0.02, z: 0.05 },
+    wheelMaterial: [0, 0],
+    speedMs: 16,
+    wheelSpeed: [14, 14],
+  });
+  let view = stepSim(sim, air, 0.02);
+  for (let i = 0; i < 8; i++) view = stepSim(sim, air, 0.02);
+  assert.ok(view.pose.heave < -0.02, `heave ${view.pose.heave}`);
+  assert.equal(view.crash.crashed, false);
+});
+
+test("m/s^2 packets from the game are read as G before the rig moves", () => {
+  const view = run(
+    restTelemetry({
+      accelG: { x: 0, y: 9.80665, z: 0 },
+    }),
+    1.5,
+  );
+  assert.equal(view.crash.crashed, false);
+  assert.ok(Math.abs(view.pose.heave) < 0.01, `heave ${view.pose.heave}`);
+});
+
+test("demo crash homes the rig and tracks again after the respawn", () => {
+  const sim = createSim();
+  let sawCrash = false;
+  let sawHome = false;
+  let sawResume = false;
+  const dt = 0.02;
+  for (let i = 0; i < 9 / dt; i++) {
+    const time = i * dt;
+    const view = stepSim(sim, telemetryForScenario("crash", time, DEFAULT_SANDBOX), dt);
+    if (view.crash.crashed) sawCrash = true;
+    if (view.crash.phase === "holding" && Math.abs(view.pose.roll) < 1) sawHome = true;
+    if (sawHome && time > 6 && view.crash.phase === "riding") sawResume = true;
+  }
+  assert.equal(sawCrash, true);
+  assert.equal(sawHome, true);
+  assert.equal(sawResume, true);
+});
+
+test("ordinary demo cases stay rideable", () => {
+  for (const scenario of SCENARIOS) {
+    if (scenario.id === "crash" || scenario.id === "sandbox") continue;
+    const sim = createSim();
+    for (let i = 0; i < 150; i++) {
+      const view = stepSim(
+        sim,
+        telemetryForScenario(scenario.id, i * 0.02, DEFAULT_SANDBOX),
+        0.02,
+      );
+      assert.equal(view.crash.crashed, false, scenario.id);
+    }
+  }
+});
+
+test("compression damping adds force and wheelspin gives up grip", () => {
+  const event = {
+    riderName: "You",
+    bikeId: "250f",
+    bikeName: "250",
+    gears: 5,
+    maxRpm: 14000,
+    limiter: 14400,
+    shiftRpm: 12800,
+    maxFuel: 6,
+    suspMaxTravel: [0.31, 0.312] as [number, number],
+    steerLock: 48,
+    category: "MX2",
+    trackId: "studio",
+    trackName: "studio",
+    trackLength: 0,
+  };
+  const still = buildForceModel(
+    restTelemetry({ suspLength: [0.1, 0.1], suspVelocity: [0, 0] }),
+    event,
+  );
+  const compressing = buildForceModel(
+    restTelemetry({ suspLength: [0.1, 0.1], suspVelocity: [-0.6, -0.6] }),
+    event,
+  );
+  const extending = buildForceModel(
+    restTelemetry({ suspLength: [0.1, 0.1], suspVelocity: [0.6, 0.6] }),
+    event,
+  );
+  const fork = (model: ReturnType<typeof buildForceModel>) =>
+    model.forces.find((force) => force.id === "fork")!;
+  assert.ok(fork(compressing).magnitude > fork(still).magnitude);
+  assert.ok(fork(still).magnitude > fork(extending).magnitude);
+
+  const hooked = buildForceModel(
+    restTelemetry({
+      gear: 2,
+      throttle: 1,
+      clutch: 0,
+      speedMs: 10,
+      wheelSpeed: [10, 10.4],
+    }),
+    event,
+  );
+  const spinning = buildForceModel(
+    restTelemetry({
+      gear: 2,
+      throttle: 1,
+      clutch: 0,
+      speedMs: 10,
+      wheelSpeed: [10, 26],
+    }),
+    event,
+  );
+  const drive = (model: ReturnType<typeof buildForceModel>) =>
+    model.forces.find((force) => force.id === "drive")!;
+  assert.ok(drive(hooked).magnitude > drive(spinning).magnitude);
+  assert.ok(drive(hooked).magnitude <= hooked.loadRearN * 1.15 + 1);
+
+  const braking = buildForceModel(
+    restTelemetry({ accelG: { x: 0, y: 1, z: -0.9 }, speedMs: 16, wheelSpeed: [14, 15] }),
+    event,
+  );
+  const coast = buildForceModel(restTelemetry({ speedMs: 16, wheelSpeed: [16, 16] }), event);
+  assert.ok(braking.loadFrontN > coast.loadFrontN);
+
+  const gyro = buildForceModel(
+    restTelemetry({ rollRate: 40, wheelSpeed: [12, 12], speedMs: 12 }),
+    event,
+  ).forces.find((force) => force.id === "gyro")!;
+  assert.ok(gyro.direction.y > 0.9);
+  assert.ok(Math.abs(gyro.direction.z) < 0.1);
+});
+
+test("rider weight shifts with the bike and the head stays level", () => {
+  const riding = {
+    phase: "riding" as const,
+    crashed: false,
+    reasons: [],
+    separation: 0,
+    throwDir: { x: 0, y: 0, z: 0 },
+  };
+  const coast = riderPose(restTelemetry(), riding, 0);
+  const brake = riderPose(
+    restTelemetry({ frontBrake: 1, accelG: { x: 0, y: 1.1, z: -0.8 }, pitch: -6 }),
+    riding,
+    0,
+  );
+  assert.ok(brake.hip[2] < coast.hip[2]);
+  assert.ok(brake.torsoPitch > coast.torsoPitch);
+  assert.ok(brake.kneeBend > coast.kneeBend);
+
+  const lean = riderPose(
+    restTelemetry({ roll: 30, accelG: { x: -0.55, y: 1.05, z: 0.1 } }),
+    riding,
+    30,
+  );
+  assert.ok(lean.leftKneeX < -0.12);
+  assert.ok(lean.hip[0] > 0);
+  const chassis = (30 * Math.PI) / 180;
+  const headWorld = chassis + lean.torsoRoll + lean.headRoll;
+  assert.ok(Math.abs(headWorld) < 1e-6);
+});
