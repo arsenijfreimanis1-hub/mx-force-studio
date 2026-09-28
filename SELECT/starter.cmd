@@ -3,6 +3,21 @@ setlocal EnableExtensions
 cd /d "%~dp0.."
 title Force Studio
 
+set "MACHINEPATH="
+set "USERPATH="
+for /f "skip=2 tokens=1,2*" %%A in ('reg query "HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment" /v Path 2^>nul') do (
+  if /I "%%A"=="Path" set "MACHINEPATH=%%C"
+)
+for /f "skip=2 tokens=1,2*" %%A in ('reg query "HKCU\Environment" /v Path 2^>nul') do (
+  if /I "%%A"=="Path" set "USERPATH=%%C"
+)
+call set "PATH=%MACHINEPATH%;%USERPATH%;%PATH%"
+if exist "%ProgramFiles%\Git\cmd\git.exe" set "PATH=%ProgramFiles%\Git\cmd;%PATH%"
+if exist "%ProgramFiles(x86)%\Git\cmd\git.exe" set "PATH=%ProgramFiles(x86)%\Git\cmd;%PATH%"
+if exist "%LocalAppData%\Programs\Git\cmd\git.exe" set "PATH=%LocalAppData%\Programs\Git\cmd;%PATH%"
+if exist "%ProgramFiles%\nodejs\node.exe" set "PATH=%ProgramFiles%\nodejs;%PATH%"
+if exist "%LocalAppData%\Programs\nodejs\node.exe" set "PATH=%LocalAppData%\Programs\nodejs;%PATH%"
+
 where node >nul 2>nul
 if errorlevel 1 goto :need_node
 
@@ -22,6 +37,9 @@ echo.
 start "" powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command "$deadline=(Get-Date).AddSeconds(90); while((Get-Date) -lt $deadline){ try { $client=New-Object System.Net.Sockets.TcpClient; $client.Connect('127.0.0.1',43187); $client.Close(); Start-Process 'http://127.0.0.1:43187'; break } catch { Start-Sleep -Seconds 1 } }"
 
 call npm run dev
+echo.
+echo Force Studio stopped.
+pause
 goto :eof
 
 :already
@@ -48,5 +66,5 @@ if not errorlevel 1 set "LISTENING=1"
 exit /b 0
 
 :popup
-powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -Command "Add-Type -AssemblyName System.Windows.Forms; [void][System.Windows.Forms.MessageBox]::Show('%~2','Force Studio - %~1',[System.Windows.Forms.MessageBoxButtons]::OK,[System.Windows.Forms.MessageBoxIcon]::%~3)"
+powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -Command "Add-Type -AssemblyName System.Windows.Forms; Add-Type -AssemblyName System.Drawing; $owner = New-Object System.Windows.Forms.Form; $owner.TopMost = $true; $owner.ShowInTaskbar = $false; $owner.StartPosition = 'Manual'; $owner.Location = New-Object System.Drawing.Point(-2000, -2000); $owner.Size = New-Object System.Drawing.Size(1, 1); $owner.Show(); $owner.Activate(); [void][System.Windows.Forms.MessageBox]::Show($owner, '%~2', 'Force Studio - %~1', [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::%~3); $owner.Close(); $owner.Dispose()"
 exit /b 0

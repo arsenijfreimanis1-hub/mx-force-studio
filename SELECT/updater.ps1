@@ -12,7 +12,6 @@ $ErrorActionPreference = 'Stop'
 if (Get-Variable -Name PSNativeCommandUseErrorActionPreference -ErrorAction SilentlyContinue) {
   $PSNativeCommandUseErrorActionPreference = $false
 }
-$env:GIT_TERMINAL_PROMPT = '0'
 $env:GIT_PAGER = 'cat'
 
 $AppRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
@@ -25,14 +24,27 @@ function Show-Notice {
   )
   Write-Host $Message
   if ($ListOnly) { return }
-  Add-Type -AssemblyName System.Windows.Forms
+  Add-Type -AssemblyName System.Windows.Forms | Out-Null
+  Add-Type -AssemblyName System.Drawing | Out-Null
+  $owner = New-Object System.Windows.Forms.Form
+  $owner.TopMost = $true
+  $owner.ShowInTaskbar = $false
+  $owner.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedToolWindow
+  $owner.StartPosition = 'Manual'
+  $owner.Location = New-Object System.Drawing.Point(-2000, -2000)
+  $owner.Size = New-Object System.Drawing.Size(1, 1)
+  $owner.Show()
+  $owner.Activate()
   $iconValue = [System.Windows.Forms.MessageBoxIcon]::$Icon
   [void][System.Windows.Forms.MessageBox]::Show(
+    $owner,
     $Message,
     $Title,
     [System.Windows.Forms.MessageBoxButtons]::OK,
     $iconValue
   )
+  $owner.Close()
+  $owner.Dispose()
 }
 
 function Show-FileDialog {
@@ -54,70 +66,52 @@ function Show-FileDialog {
   $form = New-Object System.Windows.Forms.Form
   $form.Text = $Title
   $form.StartPosition = 'CenterScreen'
-  $form.ClientSize = New-Object System.Drawing.Size(760, 520)
-  $form.MinimumSize = New-Object System.Drawing.Size(560, 380)
+  $form.ClientSize = New-Object System.Drawing.Size(760, 540)
+  $form.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
+  $form.MaximizeBox = $false
+  $form.MinimizeBox = $false
   $form.TopMost = $true
   $form.Font = New-Object System.Drawing.Font('Segoe UI', 9)
   $form.ShowInTaskbar = $true
 
   $intro = New-Object System.Windows.Forms.Label
-  $intro.Name = 'intro'
   $intro.Text = $Intro
-  $intro.Location = New-Object System.Drawing.Point(12, 12)
-  $intro.Size = New-Object System.Drawing.Size(736, 78)
+  $intro.Location = New-Object System.Drawing.Point(16, 12)
+  $intro.Size = New-Object System.Drawing.Size(728, 88)
 
   $box = New-Object System.Windows.Forms.TextBox
-  $box.Name = 'files'
   $box.Multiline = $true
   $box.ReadOnly = $true
   $box.ScrollBars = 'Both'
   $box.WordWrap = $false
   $box.HideSelection = $false
   $box.Font = New-Object System.Drawing.Font('Consolas', 9)
-  $box.Location = New-Object System.Drawing.Point(12, 96)
-  $box.Size = New-Object System.Drawing.Size(736, 360)
+  $box.Location = New-Object System.Drawing.Point(16, 108)
+  $box.Size = New-Object System.Drawing.Size(728, 360)
   $box.Text = $text
   $box.SelectionStart = 0
   $box.SelectionLength = 0
 
   $cancel = New-Object System.Windows.Forms.Button
-  $cancel.Name = 'cancel'
   $cancel.Text = $(if ($AcceptText -eq 'OK') { 'OK' } else { 'Cancel' })
   $cancel.DialogResult = $(if ($AcceptText -eq 'OK') { [System.Windows.Forms.DialogResult]::OK } else { [System.Windows.Forms.DialogResult]::Cancel })
-  $cancel.Size = New-Object System.Drawing.Size(110, 30)
+  $cancel.Size = New-Object System.Drawing.Size(120, 32)
+  $cancel.Location = New-Object System.Drawing.Point(624, 488)
   $form.CancelButton = $cancel
   if ($AcceptText -eq 'OK') { $form.AcceptButton = $cancel }
-
-  $accept = $null
-  if ($AcceptText -and $AcceptText -ne 'OK') {
-    $accept = New-Object System.Windows.Forms.Button
-    $accept.Name = 'accept'
-    $accept.Text = $AcceptText
-    $accept.DialogResult = [System.Windows.Forms.DialogResult]::OK
-    $accept.Size = New-Object System.Drawing.Size(110, 30)
-    $form.AcceptButton = $accept
-    $form.Controls.Add($accept)
-  }
 
   $form.Controls.Add($intro)
   $form.Controls.Add($box)
   $form.Controls.Add($cancel)
 
-  $layout = {
-    $width = $this.ClientSize.Width
-    $height = $this.ClientSize.Height
-    $this.Controls['intro'].Width = $width - 24
-    $this.Controls['files'].Width = $width - 24
-    $this.Controls['files'].Height = $height - 156
-    $this.Controls['cancel'].Top = $height - 44
-    $this.Controls['cancel'].Left = $width - 122
-    if ($this.Controls['accept']) {
-      $this.Controls['accept'].Top = $this.Controls['cancel'].Top
-      $this.Controls['accept'].Left = $this.Controls['cancel'].Left - 118
-    }
+  if ($AcceptText -and $AcceptText -ne 'OK') {
+    $accept = New-Object System.Windows.Forms.Button
+    $accept.Text = $AcceptText
+    $accept.DialogResult = [System.Windows.Forms.DialogResult]::OK
+    $accept.Size = New-Object System.Drawing.Size(140, 32)
+    $accept.Location = New-Object System.Drawing.Point(472, 488)
+    $form.Controls.Add($accept)
   }
-  $form.Add_Shown($layout)
-  $form.Add_Resize($layout)
 
   $result = $form.ShowDialog()
   $form.Dispose()
@@ -177,17 +171,43 @@ function Get-LockPackages {
   param([string]$Revision)
   $shown = Invoke-Git show "${Revision}:package-lock.json"
   if ($shown.Code -ne 0 -or -not $shown.Text) { return ,@{} }
-  $lock = $shown.Text | ConvertFrom-Json
   $map = @{}
-  if (-not $lock.packages) { return ,$map }
-  foreach ($prop in $lock.packages.PSObject.Properties) {
-    if ($prop.Name -like 'node_modules/*') {
-      $version = ''
-      if ($prop.Value -and $prop.Value.PSObject.Properties['version']) {
-        $version = [string]$prop.Value.version
+  $text = $shown.Text
+  $rx = [regex]'"((?:node_modules/)[^"]+)"\s*:\s*\{'
+  foreach ($match in $rx.Matches($text)) {
+    $name = $match.Groups[1].Value
+    $index = $match.Index + $match.Length
+    $depth = 1
+    $version = ''
+    $limit = $text.Length
+    if (($index + 1200) -lt $limit) { $limit = $index + 1200 }
+    $cursor = $index
+    while ($cursor -lt $limit -and $depth -gt 0) {
+      $char = $text[$cursor]
+      if ($char -eq '{') {
+        $depth++
+      } elseif ($char -eq '}') {
+        $depth--
+      } elseif ($char -eq '"') {
+        $end = $text.IndexOf('"', $cursor + 1)
+        if ($end -lt 0) { break }
+        $key = $text.Substring($cursor + 1, $end - $cursor - 1)
+        $cursor = $end + 1
+        if ($depth -eq 1 -and $key -eq 'version') {
+          while ($cursor -lt $text.Length -and $text[$cursor] -ne '"') { $cursor++ }
+          if ($cursor -lt $text.Length -and $text[$cursor] -eq '"') {
+            $valueEnd = $text.IndexOf('"', $cursor + 1)
+            if ($valueEnd -gt $cursor) {
+              $version = $text.Substring($cursor + 1, $valueEnd - $cursor - 1)
+            }
+          }
+          break
+        }
+        continue
       }
-      $map[$prop.Name] = $version
+      $cursor++
     }
+    $map[$name] = $version
   }
   return ,$map
 }
@@ -229,7 +249,7 @@ try {
   }
 
   if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
-    throw 'Git is not installed, so the updater cannot tell which files would change. Nothing was changed.'
+    throw "Git is not installed, so the updater cannot tell which files would change. Nothing was changed.`r`n`r`nInstall Git from https://git-scm.com/download/win and leave the option for command line and third-party software checked. Then double-click updater again."
   }
   $inside = Invoke-Git rev-parse --is-inside-work-tree
   if ($inside.Code -ne 0 -or $inside.Text -ne 'true') {
@@ -245,26 +265,33 @@ try {
     throw "Could not reach the update server. Nothing was changed.`r`n`r`n$detail"
   }
 
-  $upstream = Invoke-Git rev-parse --abbrev-ref --symbolic-full-name '@{upstream}'
-  $upstreamName = $upstream.Text
-  if ($upstream.Code -ne 0 -or -not $upstreamName -or $upstreamName -eq '@{upstream}') {
+  $upstreamName = $null
+  $mainCheck = Invoke-Git rev-parse --verify --quiet origin/main
+  if ($mainCheck.Code -eq 0 -and $mainCheck.Text) {
+    $upstreamName = 'origin/main'
+  } else {
     $originHead = Invoke-Git rev-parse --abbrev-ref origin/HEAD
     if ($originHead.Code -eq 0 -and $originHead.Text -like 'origin/*') {
       $upstreamName = $originHead.Text
-    } else {
-      $mainCheck = Invoke-Git rev-parse --verify origin/main
-      if ($mainCheck.Code -eq 0) {
-        $upstreamName = 'origin/main'
-      } else {
-        throw 'This folder has no upstream branch to update from. Nothing was changed.'
-      }
     }
+  }
+  if (-not $upstreamName) {
+    $tracked = Invoke-Git rev-parse --abbrev-ref --symbolic-full-name '@{upstream}'
+    if ($tracked.Code -eq 0 -and $tracked.Text -and $tracked.Text -ne '@{upstream}') {
+      $verify = Invoke-Git rev-parse --verify --quiet $tracked.Text
+      if ($verify.Code -eq 0 -and $verify.Text) { $upstreamName = $tracked.Text }
+    }
+  }
+  if (-not $upstreamName) {
+    throw 'No update branch was found. The updater looked for origin/main. Nothing was changed.'
   }
 
   $head = (Invoke-Git rev-parse HEAD).Text
   $remote = Invoke-Git rev-parse $upstreamName
   if ($remote.Code -ne 0) {
-    throw "The update branch '$upstreamName' was not found. Nothing was changed."
+    $detail = $remote.Error
+    if (-not $detail) { $detail = $remote.Text }
+    throw "The update branch '$upstreamName' was not found. Nothing was changed.`r`n`r`n$detail"
   }
   $remoteHash = $remote.Text
   $branch = (Invoke-Git rev-parse --abbrev-ref HEAD).Text
@@ -276,7 +303,7 @@ try {
 
   $ancestor = Invoke-Git merge-base --is-ancestor $head $remoteHash
   $canFastForward = ($ancestor.Code -eq 0)
-  $status = Invoke-Git diff --name-status -M "${head}...${remoteHash}"
+  $status = Invoke-Git diff --name-status -M $head $remoteHash
   if ($status.Code -ne 0) {
     $detail = $status.Text
     if (-not $detail) { $detail = $status.Error }
@@ -327,49 +354,83 @@ try {
     foreach ($line in $packageLines) { $allLines.Add($line) }
   }
 
+  $applyMode = $null
   if (-not $canFastForward) {
-    $intro = "Your copy and the update have split, so nothing will be changed.`r`nBranch: $branch    Update from: $upstreamName`r`nThese files differ:"
-    if ($allLines.Count -eq 0) {
-      Show-Notice "Your copy and the update have split, so nothing will be changed.`r`n`r`nBranch: $branch`r`nUpdate from: $upstreamName`r`n`r`nNo single file list is available."
-    } else {
-      [void](Show-FileDialog -Title 'Force Studio updater' -Intro $intro -Lines $allLines.ToArray() -AcceptText $null)
+    if ($dirtyPaths.Count -gt 0) {
+      $intro = "Nothing was changed. This folder has local edits, and the update is not a straight fast-forward, so the folder was left as it is.`r`nBranch: $branch    Update from: $upstreamName"
+      $lines = New-Object System.Collections.Generic.List[string]
+      $lines.Add('Local edits that block the update:')
+      foreach ($path in $blocked) { $lines.Add('Blocked    ' + $path) }
+      if ($blocked.Count -eq 0) {
+        foreach ($path in $dirtyPaths) { $lines.Add('Local      ' + $path) }
+      }
+      $lines.Add('')
+      $lines.Add('Files that differ from the update:')
+      foreach ($line in $allLines) { $lines.Add($line) }
+      [void](Show-FileDialog -Title 'Force Studio updater' -Intro $intro -Lines $lines.ToArray() -AcceptText 'OK')
+      exit 0
     }
-    exit 0
+    if ($allLines.Count -eq 0) {
+      Show-Notice "This folder and the update have different history, but no files would change.`r`n`r`nBranch: $branch`r`nUpdate from: $upstreamName`r`n`r`nNo files will be changed."
+      exit 0
+    }
+    $intro = "This folder and the update have split.`r`nBranch: $branch    Update from: $upstreamName`r`nUpdate anyway makes the folder match the update. These files will change.`r`nCancel changes nothing."
+    if ($ListOnly) {
+      Write-Host $intro
+      $allLines | ForEach-Object { Write-Host $_ }
+      exit 0
+    }
+    $accepted = Show-FileDialog -Title 'Force Studio updater' -Intro $intro -Lines $allLines.ToArray() -AcceptText 'Update anyway'
+    if (-not $accepted) {
+      Show-Notice "Cancelled.`r`n`r`nNo files were changed."
+      exit 0
+    }
+    $applyMode = 'reset'
   }
 
-  if ($blocked.Count -gt 0) {
-    $intro = "Nothing was changed. The update would overwrite local edits in these files:`r`nBranch: $branch    Update from: $upstreamName"
-    $lines = New-Object System.Collections.Generic.List[string]
-    $lines.Add('Local edits that block the update:')
-    foreach ($path in $blocked) { $lines.Add('Blocked    ' + $path) }
-    $lines.Add('')
-    $lines.Add('Files the update would have changed:')
-    foreach ($line in $allLines) { $lines.Add($line) }
-    [void](Show-FileDialog -Title 'Force Studio updater' -Intro $intro -Lines $lines.ToArray() -AcceptText $null)
-    exit 0
-  }
+  if ($applyMode -ne 'reset') {
+    if ($blocked.Count -gt 0) {
+      $intro = "Nothing was changed. The update would overwrite local edits in these files:`r`nBranch: $branch    Update from: $upstreamName"
+      $lines = New-Object System.Collections.Generic.List[string]
+      $lines.Add('Local edits that block the update:')
+      foreach ($path in $blocked) { $lines.Add('Blocked    ' + $path) }
+      $lines.Add('')
+      $lines.Add('Files the update would have changed:')
+      foreach ($line in $allLines) { $lines.Add($line) }
+      [void](Show-FileDialog -Title 'Force Studio updater' -Intro $intro -Lines $lines.ToArray() -AcceptText $null)
+      exit 0
+    }
 
-  if ($allLines.Count -eq 0) {
-    Show-Notice "The update has new history, but no files would change.`r`n`r`nBranch: $branch`r`nUpdate from: $upstreamName`r`n`r`nNo files will be changed."
-    exit 0
-  }
+    if ($allLines.Count -eq 0) {
+      Show-Notice "The update has new history, but no files would change.`r`n`r`nBranch: $branch`r`nUpdate from: $upstreamName`r`n`r`nNo files will be changed."
+      exit 0
+    }
 
-  $intro = "These are the files that will change if you choose Update.`r`nBranch: $branch    Update from: $upstreamName`r`nCancel leaves every file as it is."
-  if ($ListOnly) {
-    Write-Host $intro
-    $allLines | ForEach-Object { Write-Host $_ }
-    exit 0
-  }
+    $intro = "These are the files that will change if you choose Update.`r`nBranch: $branch    Update from: $upstreamName`r`nCancel leaves every file as it is."
+    if ($ListOnly) {
+      Write-Host $intro
+      $allLines | ForEach-Object { Write-Host $_ }
+      exit 0
+    }
 
-  $accepted = Show-FileDialog -Title 'Force Studio updater' -Intro $intro -Lines $allLines.ToArray() -AcceptText 'Update'
-  if (-not $accepted) {
-    Show-Notice "Cancelled.`r`n`r`nNo files were changed."
-    exit 0
+    $accepted = Show-FileDialog -Title 'Force Studio updater' -Intro $intro -Lines $allLines.ToArray() -AcceptText 'Update'
+    if (-not $accepted) {
+      Show-Notice "Cancelled.`r`n`r`nNo files were changed."
+      exit 0
+    }
   }
 
   Write-Host 'Applying the update...'
-  $env:GIT_MERGE_AUTOEDIT = 'no'
-  $pull = Invoke-Git merge --ff-only $upstreamName
+  if ($applyMode -eq 'reset') {
+    $branchShort = $upstreamName -replace '^origin/', ''
+    if (-not $branchShort -or $branchShort -eq $upstreamName) {
+      throw "The update branch name '$upstreamName' could not be used. Nothing was changed."
+    }
+    $pull = Invoke-Git checkout -B $branchShort $upstreamName
+  } else {
+    $env:GIT_MERGE_AUTOEDIT = 'no'
+    $pull = Invoke-Git merge --ff-only $upstreamName
+  }
   if ($pull.Code -ne 0) {
     $detail = $pull.Text
     if (-not $detail) { $detail = $pull.Error }

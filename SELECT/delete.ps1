@@ -15,17 +15,34 @@ if (Get-Variable -Name PSNativeCommandUseErrorActionPreference -ErrorAction Sile
 $AppRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 
 function Show-Notice {
-  param([string]$Message, [string]$Icon = 'Information')
+  param(
+    [string]$Message,
+    [string]$Icon = 'Information',
+    [string]$Title = 'Force Studio delete'
+  )
   Write-Host $Message
   if ($ListOnly) { return }
-  Add-Type -AssemblyName System.Windows.Forms
+  Add-Type -AssemblyName System.Windows.Forms | Out-Null
+  Add-Type -AssemblyName System.Drawing | Out-Null
+  $owner = New-Object System.Windows.Forms.Form
+  $owner.TopMost = $true
+  $owner.ShowInTaskbar = $false
+  $owner.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedToolWindow
+  $owner.StartPosition = 'Manual'
+  $owner.Location = New-Object System.Drawing.Point(-2000, -2000)
+  $owner.Size = New-Object System.Drawing.Size(1, 1)
+  $owner.Show()
+  $owner.Activate()
   $iconValue = [System.Windows.Forms.MessageBoxIcon]::$Icon
   [void][System.Windows.Forms.MessageBox]::Show(
+    $owner,
     $Message,
-    'Force Studio delete',
+    $Title,
     [System.Windows.Forms.MessageBoxButtons]::OK,
     $iconValue
   )
+  $owner.Close()
+  $owner.Dispose()
 }
 
 function Show-FileDialog {
@@ -37,6 +54,7 @@ function Show-FileDialog {
   Write-Host $Intro
   Write-Host $text
   if ($ListOnly) { return $false }
+  if (-not $Lines -or $Lines.Count -eq 0) { return $false }
 
   Add-Type -AssemblyName System.Windows.Forms
   Add-Type -AssemblyName System.Drawing
@@ -44,59 +62,49 @@ function Show-FileDialog {
   $form = New-Object System.Windows.Forms.Form
   $form.Text = 'Force Studio delete'
   $form.StartPosition = 'CenterScreen'
-  $form.ClientSize = New-Object System.Drawing.Size(760, 520)
-  $form.MinimumSize = New-Object System.Drawing.Size(560, 380)
+  $form.ClientSize = New-Object System.Drawing.Size(760, 540)
+  $form.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
+  $form.MaximizeBox = $false
+  $form.MinimizeBox = $false
   $form.TopMost = $true
   $form.Font = New-Object System.Drawing.Font('Segoe UI', 9)
+  $form.ShowInTaskbar = $true
 
   $intro = New-Object System.Windows.Forms.Label
-  $intro.Name = 'intro'
   $intro.Text = $Intro
-  $intro.Location = New-Object System.Drawing.Point(12, 12)
-  $intro.Size = New-Object System.Drawing.Size(736, 78)
+  $intro.Location = New-Object System.Drawing.Point(16, 12)
+  $intro.Size = New-Object System.Drawing.Size(728, 88)
 
   $box = New-Object System.Windows.Forms.TextBox
-  $box.Name = 'files'
   $box.Multiline = $true
   $box.ReadOnly = $true
   $box.ScrollBars = 'Both'
   $box.WordWrap = $false
+  $box.HideSelection = $false
   $box.Font = New-Object System.Drawing.Font('Consolas', 9)
-  $box.Location = New-Object System.Drawing.Point(12, 96)
-  $box.Size = New-Object System.Drawing.Size(736, 360)
+  $box.Location = New-Object System.Drawing.Point(16, 108)
+  $box.Size = New-Object System.Drawing.Size(728, 360)
   $box.Text = $text
+  $box.SelectionStart = 0
+  $box.SelectionLength = 0
 
   $cancel = New-Object System.Windows.Forms.Button
-  $cancel.Name = 'cancel'
   $cancel.Text = 'Cancel'
   $cancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
-  $cancel.Size = New-Object System.Drawing.Size(110, 30)
+  $cancel.Size = New-Object System.Drawing.Size(120, 32)
+  $cancel.Location = New-Object System.Drawing.Point(624, 488)
   $form.CancelButton = $cancel
 
   $accept = New-Object System.Windows.Forms.Button
-  $accept.Name = 'accept'
   $accept.Text = 'Delete'
   $accept.DialogResult = [System.Windows.Forms.DialogResult]::OK
-  $accept.Size = New-Object System.Drawing.Size(110, 30)
+  $accept.Size = New-Object System.Drawing.Size(140, 32)
+  $accept.Location = New-Object System.Drawing.Point(472, 488)
 
   $form.Controls.Add($intro)
   $form.Controls.Add($box)
   $form.Controls.Add($accept)
   $form.Controls.Add($cancel)
-
-  $layout = {
-    $width = $this.ClientSize.Width
-    $height = $this.ClientSize.Height
-    $this.Controls['intro'].Width = $width - 24
-    $this.Controls['files'].Width = $width - 24
-    $this.Controls['files'].Height = $height - 156
-    $this.Controls['cancel'].Top = $height - 44
-    $this.Controls['cancel'].Left = $width - 122
-    $this.Controls['accept'].Top = $this.Controls['cancel'].Top
-    $this.Controls['accept'].Left = $this.Controls['cancel'].Left - 118
-  }
-  $form.Add_Shown($layout)
-  $form.Add_Resize($layout)
 
   $result = $form.ShowDialog()
   $form.Dispose()
@@ -233,11 +241,22 @@ try {
   @'
 param([Parameter(Mandatory = $true)][string]$Target)
 Start-Sleep -Seconds 2
-Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Windows.Forms | Out-Null
+Add-Type -AssemblyName System.Drawing | Out-Null
+$owner = New-Object System.Windows.Forms.Form
+$owner.TopMost = $true
+$owner.ShowInTaskbar = $false
+$owner.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedToolWindow
+$owner.StartPosition = 'Manual'
+$owner.Location = New-Object System.Drawing.Point(-2000, -2000)
+$owner.Size = New-Object System.Drawing.Size(1, 1)
+$owner.Show()
+$owner.Activate()
 try {
   Set-Location -LiteralPath $env:TEMP
   Remove-Item -LiteralPath $Target -Recurse -Force -ErrorAction Stop
   [void][System.Windows.Forms.MessageBox]::Show(
+    $owner,
     "Force Studio was deleted.`r`n`r`nRemoved folder:`r`n$Target",
     'Force Studio delete',
     [System.Windows.Forms.MessageBoxButtons]::OK,
@@ -245,12 +264,15 @@ try {
   )
 } catch {
   [void][System.Windows.Forms.MessageBox]::Show(
+    $owner,
     "Some files in the app folder could not be deleted.`r`n`r`n$($_.Exception.Message)`r`n`r`nClose anything still using that folder, then run delete again.`r`n`r`nFolder:`r`n$Target",
     'Force Studio delete',
     [System.Windows.Forms.MessageBoxButtons]::OK,
     [System.Windows.Forms.MessageBoxIcon]::Warning
   )
 }
+$owner.Close()
+$owner.Dispose()
 '@ | Set-Content -LiteralPath $worker -Encoding UTF8
 
   $startInfo = New-Object System.Diagnostics.ProcessStartInfo
