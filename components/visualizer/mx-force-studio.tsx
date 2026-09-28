@@ -3,11 +3,13 @@
 import dynamic from "next/dynamic";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  Circle,
   Gauge,
   Pause,
   Play,
   Radio,
   SlidersHorizontal,
+  Square,
   Unplug,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
@@ -20,6 +22,12 @@ import { DEFAULT_EVENT, DEFAULT_SANDBOX, restTelemetry } from "@/lib/mxb/default
 import { SCENARIOS, telemetryForScenario } from "@/lib/mxb/demo";
 import { FORCE_META, buildForceModel, formatG, formatNewtons, speedKph } from "@/lib/mxb/forces";
 import { ACTUATOR_LIMIT, ACTUATOR_META } from "@/lib/mxb/motion";
+import {
+  frameAt,
+  MAX_RECORD_SECONDS,
+  recordingDuration,
+  type RecordingFrame,
+} from "@/lib/mxb/recording";
 import { neutralRider } from "@/lib/mxb/rider";
 import { createSim, stepSim, type SimView } from "@/lib/mxb/sim";
 import { normalizeTelemetry } from "@/lib/mxb/units";
@@ -104,26 +112,57 @@ function NumberSlider({
   );
 }
 
+type TransportView = {
+  recording: boolean;
+  replaying: boolean;
+  t: number;
+  duration: number;
+  count: number;
+};
+
 type Snapshot = {
   telemetry: Telemetry;
   view: SimView;
+  transport: TransportView;
 };
+
+type Transport = {
+  recording: boolean;
+  recordT: number;
+  frames: RecordingFrame[];
+  replaying: boolean;
+  replayT: number;
+  scrub: boolean;
+};
+
+function restingView(): SimView {
+  return {
+    pose: { yaw: 0, surge: 0, sway: 0, heave: 0, pitch: 0, roll: 0 },
+    crash: {
+      phase: "riding",
+      crashed: false,
+      reasons: [],
+      separation: 0,
+      throwDir: { x: 0, y: 0, z: 0 },
+    },
+    rider: neutralRider(),
+    pcgi: 0,
+  };
+}
 
 function restingSnapshot(): Snapshot {
   return {
     telemetry: restTelemetry(),
-    view: {
-      pose: { yaw: 0, surge: 0, sway: 0, heave: 0, pitch: 0, roll: 0 },
-      crash: {
-        phase: "riding",
-        crashed: false,
-        reasons: [],
-        separation: 0,
-        throwDir: { x: 0, y: 0, z: 0 },
-      },
-      rider: neutralRider(),
-    },
+    view: restingView(),
+    transport: { recording: false, replaying: false, t: 0, duration: 0, count: 0 },
   };
+}
+
+function formatClock(seconds: number) {
+  const s = Math.max(0, seconds);
+  const m = Math.floor(s / 60);
+  const rem = Math.floor(s % 60);
+  return `${m}:${rem.toString().padStart(2, "0")}`;
 }
 
 export function MxForceStudio() {
@@ -134,10 +173,18 @@ export function MxForceStudio() {
   const [hidden, setHidden] = useState<Set<ForceId>>(new Set(["aero", "gyro"]));
   const [livePacket, setLivePacket] = useState<LivePacket | null>(null);
   const [liveOk, setLiveOk] = useState(false);
-  const [inspect, setInspect] = useState(true);
+  const [cameraMode, setCameraMode] = useState<"orbit" | "pov">("orbit");
   const [snapshot, setSnapshot] = useState<Snapshot>(restingSnapshot);
   const clockRef = useRef(0);
   const simRef = useRef(createSim());
+  const transportRef = useRef<Transport>({
+    recording: false,
+    recordT: 0,
+    frames: [],
+    replaying: false,
+    replayT: 0,
+    scrub: false,
+  });
   const resetRef = useRef(`${mode}:${scenario}`);
   const inputsRef = useRef({
     mode,
@@ -173,6 +220,37 @@ export function MxForceStudio() {
         simRef.current = createSim();
         clockRef.current = 0;
       }
+      const transport = transportRef.current;
+      const transportView = (): TransportView => ({
+        recording: transport.recording,
+        replaying: transport.replaying,
+        t: transport.replaying ? transport.replayT : transport.recordT,
+        duration: recordingDuration(transport.frames),
+        count: transport.frames.length,
+      });
+
+      if (transport.replaying && transport.frames.length) {
+        const length = recordingDuration(transport.frames);
+        if (input.playing && !transport.scrub && transport.replayT < length) {
+          transport.replayT = Math.min(length, transport.replayT + dt);
+        }
+        const sample = frameAt(transport.frames, transport.replayT);
+        if (sample) {
+          setSnapshot({
+            telemetry: sample.telemetry,
+            view: {
+              pose: sample.pose,
+              rider: sample.rider,
+              crash: sample.crash,
+              pcgi: sample.pcgi,
+            },
+            transport: transportView(),
+          });
+        }
+        frame = requestAnimationFrame(tick);
+        return;
+      }
+
       if (input.playing && input.mode !== "live") clockRef.current += dt;
       const raw: Telemetry =
         input.mode === "live"
@@ -186,7 +264,30 @@ export function MxForceStudio() {
             );
       const telemetry = normalizeTelemetry(raw);
       const view = stepSim(simRef.current, telemetry, dt);
-      setSnapshot({ telemetry, view });
+      if (transport.recording) {
+        transport.recordT += dt;
+        if (transport.recordT <= MAX_RECORD_SECONDS) {
+          transport.frames.push({
+            t: transport.recordT,
+            telemetry: structuredClone(telemetry),
+            pose: { ...view.pose },
+            rider: {
+              ...view.rider,
+              hip: [...view.rider.hip],
+              throwOffset: [...view.rider.throwOffset],
+            },
+            crash: {
+              ...view.crash,
+              reasons: [...view.crash.reasons],
+              throwDir: { ...view.crash.throwDir },
+            },
+            pcgi: view.pcgi,
+          });
+        } else {
+          transport.recording = false;
+        }
+      }
+      setSnapshot({ telemetry, view, transport: transportView() });
       frame = requestAnimationFrame(tick);
     };
     frame = requestAnimationFrame(tick);
@@ -220,7 +321,8 @@ export function MxForceStudio() {
 
   const usingLive = Boolean(mode === "live" && liveOk && livePacket);
   const telemetry = snapshot.telemetry;
-  const { pose, crash, rider } = snapshot.view;
+  const { pose, crash, rider, pcgi } = snapshot.view;
+  const transport = snapshot.transport;
   const event: BikeEvent = usingLive && livePacket ? livePacket.event : DEFAULT_EVENT;
   const model = useMemo(() => buildForceModel(telemetry, event), [telemetry, event]);
 
@@ -237,6 +339,44 @@ export function MxForceStudio() {
     setMode("sandbox");
     setScenario("sandbox");
     setSandbox((prev) => ({ ...prev, ...partial }));
+  };
+
+  const startRecording = () => {
+    const take = transportRef.current;
+    take.recording = true;
+    take.replaying = false;
+    take.recordT = 0;
+    take.replayT = 0;
+    take.scrub = false;
+    take.frames = [];
+  };
+
+  const stopRecording = () => {
+    transportRef.current.recording = false;
+  };
+
+  const startReplay = () => {
+    const take = transportRef.current;
+    if (!take.frames.length) return;
+    take.recording = false;
+    take.replaying = true;
+    take.scrub = false;
+    take.replayT = 0;
+    setPlaying(true);
+  };
+
+  const exitReplay = () => {
+    transportRef.current.replaying = false;
+    transportRef.current.scrub = false;
+  };
+
+  const togglePlayback = () => {
+    const take = transportRef.current;
+    if (take.replaying && !playing) {
+      const length = recordingDuration(take.frames);
+      if (take.replayT >= length - 0.05) take.replayT = 0;
+    }
+    setPlaying((value) => !value);
   };
 
   return (
@@ -268,7 +408,7 @@ export function MxForceStudio() {
             telemetry={telemetry}
             model={model}
             hidden={hidden}
-            inspect={inspect}
+            cameraMode={cameraMode}
             pose={pose}
             rider={rider}
             engaged={crash.phase === "riding"}
@@ -286,29 +426,107 @@ export function MxForceStudio() {
             <HudChip
               label="Rig"
               value={
-                crash.phase === "homing"
-                  ? "Homing"
-                  : crash.phase === "holding"
-                    ? "At base"
-                    : "Tracking"
+                transport.replaying
+                  ? "Replay"
+                  : crash.phase === "homing"
+                    ? "Homing"
+                    : crash.phase === "holding"
+                      ? "At base"
+                      : "Tracking"
               }
               warn={crash.crashed}
             />
+            {pcgi > 0.35 && crash.phase === "riding" ? (
+              <HudChip label="PCGI" value="Limiting" warn />
+            ) : null}
+            {transport.recording ? (
+              <HudChip label="Record" value={formatClock(transport.t)} warn />
+            ) : null}
           </div>
 
-          <div className="absolute right-3 bottom-3 flex gap-2 md:right-4 md:bottom-4">
-            <Button size="sm" variant="secondary" onClick={() => setInspect((v) => !v)}>
-              {inspect ? "Inspect on" : "Orbit lock"}
-            </Button>
-            <Button
-              size="sm"
-              variant="secondary"
-              onClick={() => setPlaying((v) => !v)}
-              disabled={mode === "live"}
-            >
-              {playing ? <Pause /> : <Play />}
-              {playing ? "Pause" : "Play"}
-            </Button>
+          <div className="absolute inset-x-3 bottom-3 flex flex-col items-end gap-2 md:inset-x-4 md:bottom-4">
+            {transport.count > 0 && !transport.recording ? (
+              <div
+                className="pointer-events-auto w-full max-w-md rounded-lg border border-white/10 bg-black/55 px-3 py-2 backdrop-blur-sm"
+                onPointerDown={() => {
+                  transportRef.current.scrub = true;
+                }}
+                onPointerUp={() => {
+                  transportRef.current.scrub = false;
+                }}
+                onPointerCancel={() => {
+                  transportRef.current.scrub = false;
+                }}
+              >
+                <div className="mb-1 flex items-center justify-between text-[10px] tracking-wide text-white/55 uppercase">
+                  <span>{transport.replaying ? "Replay" : "Take"}</span>
+                  <span className="font-mono text-white">
+                    {formatClock(transport.replaying ? transport.t : 0)} / {formatClock(transport.duration)}
+                  </span>
+                </div>
+                <Slider
+                  value={[transport.replaying ? transport.t : 0]}
+                  min={0}
+                  max={Math.max(transport.duration, 0.01)}
+                  step={0.01}
+                  onValueChange={(next) => {
+                    const n = Array.isArray(next) ? next[0] : next;
+                    const take = transportRef.current;
+                    take.replaying = true;
+                    take.recording = false;
+                    take.scrub = true;
+                    take.replayT = Number(n);
+                  }}
+                />
+              </div>
+            ) : null}
+            <div className="flex flex-wrap justify-end gap-2">
+              <Button
+                size="sm"
+                variant={cameraMode === "pov" ? "default" : "secondary"}
+                onClick={() => setCameraMode("pov")}
+              >
+                POV
+              </Button>
+              <Button
+                size="sm"
+                variant={cameraMode === "orbit" ? "default" : "secondary"}
+                onClick={() => setCameraMode("orbit")}
+              >
+                Orbit
+              </Button>
+              {transport.replaying ? null : transport.recording ? (
+                <Button size="sm" variant="secondary" onClick={stopRecording}>
+                  <Square />
+                  Stop
+                </Button>
+              ) : (
+                <Button size="sm" variant="secondary" onClick={startRecording}>
+                  <Circle />
+                  Record
+                </Button>
+              )}
+              {transport.count > 0 && !transport.recording ? (
+                transport.replaying ? (
+                  <Button size="sm" variant="secondary" onClick={exitReplay}>
+                    Exit replay
+                  </Button>
+                ) : (
+                  <Button size="sm" variant="secondary" onClick={startReplay}>
+                    Replay
+                  </Button>
+                )
+              ) : null}
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={togglePlayback}
+                disabled={mode === "live" && !transport.replaying}
+              >
+                {playing ? <Pause /> : <Play />}
+                {playing ? "Pause" : "Play"}
+              </Button>
+            </div>
           </div>
         </section>
 
@@ -500,12 +718,16 @@ export function MxForceStudio() {
                   fourth post is fixed by the other three — and it cannot surge, sway, or yaw.
                   These joints are in series, not a hexapod.
                 </p>
-                <p className={`text-xs font-medium ${crash.crashed ? "text-amber-300" : "text-foreground"}`}>
-                  {crash.phase === "homing"
-                    ? "Crash — driving every actuator back to base"
-                    : crash.phase === "holding"
-                      ? "Holding at base until the bike is upright"
-                      : "Tracking the bike"}
+                <p className={`text-xs font-medium ${crash.crashed || pcgi > 0.35 ? "text-amber-300" : "text-foreground"}`}>
+                  {transport.replaying
+                    ? "Replaying the recorded take. The camera stays yours."
+                    : pcgi > 0.35 && crash.phase === "riding"
+                      ? "PCGI — slowing pitch, roll, and heave so a hard hit cannot snap the bars"
+                      : crash.phase === "homing"
+                        ? "Crash — driving every actuator back to base"
+                        : crash.phase === "holding"
+                          ? "Holding at base until the bike is upright"
+                          : "Tracking the bike"}
                   {crash.reasons.length ? ` · ${crash.reasons.join(", ")}` : ""}
                 </p>
                 <div className="grid gap-2">

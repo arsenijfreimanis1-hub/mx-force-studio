@@ -6,21 +6,32 @@ import type { RigPose } from "@/lib/mxb/motion";
 
 const DEG = Math.PI / 180;
 
-function Rod({
+function rotateX(p: [number, number, number], angle: number): [number, number, number] {
+  const [x, y, z] = p;
+  const c = Math.cos(angle);
+  const s = Math.sin(angle);
+  return [x, y * c - z * s, y * s + z * c];
+}
+
+function rotateZ(p: [number, number, number], angle: number): [number, number, number] {
+  const [x, y, z] = p;
+  const c = Math.cos(angle);
+  const s = Math.sin(angle);
+  return [x * c - y * s, x * s + y * c, z];
+}
+
+/** Ways the carriage slides on. Not an actuator. */
+function Rail({
   a,
   b,
-  radius,
-  color,
 }: {
   a: [number, number, number];
   b: [number, number, number];
-  radius: number;
-  color: string;
 }) {
   const start = new THREE.Vector3(...a);
   const end = new THREE.Vector3(...b);
   const delta = end.clone().sub(start);
-  const length = Math.max(delta.length(), 0.025);
+  const length = Math.max(delta.length(), 0.02);
   const mid = start.clone().add(end).multiplyScalar(0.5);
   const quat = new THREE.Quaternion().setFromUnitVectors(
     new THREE.Vector3(0, 1, 0),
@@ -28,97 +39,138 @@ function Rod({
   );
   return (
     <mesh position={mid} quaternion={quat} castShadow>
-      <cylinderGeometry args={[radius, radius, length, 12]} />
-      <meshStandardMaterial color={color} metalness={0.68} roughness={0.32} />
+      <cylinderGeometry args={[0.003, 0.003, length, 8]} />
+      <meshStandardMaterial color="#a8a29e" metalness={0.8} roughness={0.25} />
     </mesh>
   );
 }
 
-function PitchRam({ pitch }: { pitch: number }) {
-  const ly = -0.2;
-  const lz = -0.48;
-  const y = ly * Math.cos(pitch) - lz * Math.sin(pitch);
-  const z = ly * Math.sin(pitch) + lz * Math.cos(pitch);
-  return <Rod a={[0, -0.34, -0.16]} b={[0, y, z]} radius={0.026} color="#f59e0b" />;
-}
+/**
+ * A real piston: a fixed-length outer barrel at the mount, and a chrome rod
+ * whose exposed length is whatever stroke is left. The barrel never grows
+ * with the extension.
+ */
+function Piston({
+  a,
+  b,
+  barrel,
+  bore = 0.014,
+  rod = 0.007,
+}: {
+  a: [number, number, number];
+  b: [number, number, number];
+  barrel: number;
+  bore?: number;
+  rod?: number;
+}) {
+  const start = new THREE.Vector3(...a);
+  const end = new THREE.Vector3(...b);
+  const delta = end.clone().sub(start);
+  const length = delta.length();
+  if (length < 1e-4) return null;
+  const dir = delta.multiplyScalar(1 / length);
+  const quat = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
+  const barrelLen = Math.min(barrel, length * 0.72);
+  const overlap = Math.min(0.028, barrelLen * 0.4);
+  const rodLen = Math.max(length - barrelLen + overlap, overlap + 0.01);
+  const barrelMid = start.clone().add(dir.clone().multiplyScalar(barrelLen * 0.5));
+  const rodMid = start.clone().add(dir.clone().multiplyScalar(length - rodLen * 0.5));
+  const shell = "#44403c";
+  const chrome = "#f5f5f4";
+  const cap = "#292524";
 
-function RollRam({ roll }: { roll: number }) {
-  const x = 0.24;
-  const y = -0.04;
-  const xr = x * Math.cos(roll) - y * Math.sin(roll);
-  const yr = x * Math.sin(roll) + y * Math.cos(roll);
-  return <Rod a={[0.16, -0.24, 0.2]} b={[xr, yr, 0.2]} radius={0.024} color="#f59e0b" />;
+  return (
+    <group>
+      <mesh position={barrelMid} quaternion={quat} castShadow>
+        <cylinderGeometry args={[bore, bore * 1.05, barrelLen, 14]} />
+        <meshStandardMaterial color={shell} metalness={0.62} roughness={0.38} />
+      </mesh>
+      <mesh position={rodMid} quaternion={quat} castShadow>
+        <cylinderGeometry args={[rod, rod, rodLen, 12]} />
+        <meshStandardMaterial color={chrome} metalness={0.92} roughness={0.12} />
+      </mesh>
+      <mesh position={start}>
+        <sphereGeometry args={[bore * 1.25, 10, 10]} />
+        <meshStandardMaterial color={cap} metalness={0.55} roughness={0.4} />
+      </mesh>
+      <mesh position={end}>
+        <sphereGeometry args={[bore * 1.05, 10, 10]} />
+        <meshStandardMaterial color={cap} metalness={0.55} roughness={0.4} />
+      </mesh>
+    </group>
+  );
 }
 
 export function MotionRig({ pose, children }: { pose: RigPose; children: ReactNode }) {
   const yaw = pose.yaw * DEG;
   const pitch = pose.pitch * DEG;
   const roll = pose.roll * DEG;
+  const pitchPin = rotateX([0, -0.02, -0.15], pitch);
+  const rollPin = rotateZ([0.11, -0.015, 0.1], roll);
 
   return (
     <group>
-      <mesh position={[0, -1.02, 0]} receiveShadow>
-        <cylinderGeometry args={[0.78, 0.86, 0.08, 36]} />
+      <mesh position={[0, -0.385, 0]} receiveShadow>
+        <cylinderGeometry args={[0.15, 0.17, 0.028, 28]} />
         <meshStandardMaterial color="#1c1917" metalness={0.35} roughness={0.72} />
       </mesh>
 
       <group rotation={[0, yaw, 0]}>
-        <mesh position={[0, -0.94, 0]}>
-          <cylinderGeometry args={[0.11, 0.13, 0.1, 20]} />
+        <mesh position={[0, -0.348, 0]}>
+          <cylinderGeometry args={[0.032, 0.036, 0.04, 16]} />
           <meshStandardMaterial color="#f59e0b" metalness={0.62} roughness={0.34} />
         </mesh>
-        <mesh position={[0, -0.86, 0]} receiveShadow>
-          <cylinderGeometry args={[0.66, 0.66, 0.05, 36]} />
+        <mesh position={[0, -0.322, 0]} receiveShadow>
+          <cylinderGeometry args={[0.11, 0.11, 0.012, 24]} />
           <meshStandardMaterial color="#44403c" metalness={0.62} roughness={0.42} />
         </mesh>
-        <mesh position={[0, -0.825, 0.52]}>
-          <boxGeometry args={[0.05, 0.02, 0.14]} />
-          <meshStandardMaterial color="#f59e0b" metalness={0.5} roughness={0.35} />
-        </mesh>
 
-        <Rod a={[-0.34, -0.74, -0.46]} b={[-0.34, -0.74, 0.46]} radius={0.014} color="#a8a29e" />
-        <Rod a={[0.34, -0.74, -0.46]} b={[0.34, -0.74, 0.46]} radius={0.014} color="#a8a29e" />
-        <Rod a={[0.34, -0.67, -0.46]} b={[0.34, -0.67, pose.surge]} radius={0.028} color="#f59e0b" />
+        <Rail a={[-0.06, -0.308, -0.14]} b={[-0.06, -0.308, 0.14]} />
+        <Rail a={[0.06, -0.308, -0.14]} b={[0.06, -0.308, 0.14]} />
+        <Piston a={[0.078, -0.298, -0.26]} b={[0.078, -0.298, pose.surge]} barrel={0.11} />
 
         <group position={[0, 0, pose.surge]}>
-          <mesh position={[0, -0.7, 0]} castShadow>
-            <boxGeometry args={[0.82, 0.045, 0.38]} />
+          <mesh position={[0, -0.298, 0]} castShadow>
+            <boxGeometry args={[0.16, 0.014, 0.1]} />
             <meshStandardMaterial color="#292524" metalness={0.55} roughness={0.46} />
           </mesh>
-          <Rod a={[-0.42, -0.6, -0.12]} b={[0.42, -0.6, -0.12]} radius={0.014} color="#a8a29e" />
-          <Rod a={[-0.42, -0.6, 0.12]} b={[0.42, -0.6, 0.12]} radius={0.014} color="#a8a29e" />
-          <Rod a={[-0.42, -0.54, 0]} b={[pose.sway, -0.54, 0]} radius={0.026} color="#f59e0b" />
+          <Rail a={[-0.12, -0.284, -0.035]} b={[0.12, -0.284, -0.035]} />
+          <Rail a={[-0.12, -0.284, 0.035]} b={[0.12, -0.284, 0.035]} />
+          <Piston a={[-0.2, -0.274, 0]} b={[pose.sway, -0.274, 0]} barrel={0.08} />
 
           <group position={[pose.sway, 0, 0]}>
-            <mesh position={[0, -0.56, 0]}>
-              <boxGeometry args={[0.42, 0.04, 0.48]} />
+            <mesh position={[0, -0.274, 0]}>
+              <boxGeometry args={[0.09, 0.012, 0.12]} />
               <meshStandardMaterial color="#1c1917" metalness={0.55} roughness={0.46} />
             </mesh>
-            <mesh position={[0, -0.38, 0]}>
-              <cylinderGeometry args={[0.075, 0.085, 0.3, 16]} />
-              <meshStandardMaterial color="#57534e" metalness={0.7} roughness={0.34} />
-            </mesh>
+            <Piston
+              a={[0, -0.355, 0]}
+              b={[0, -0.135 + pose.heave, 0]}
+              barrel={0.09}
+              bore={0.016}
+              rod={0.008}
+            />
+
             <group position={[0, pose.heave, 0]}>
-              <mesh position={[0, -0.28, 0]}>
-                <cylinderGeometry args={[0.04, 0.045, 0.26, 14]} />
-                <meshStandardMaterial color="#f59e0b" metalness={0.64} roughness={0.32} />
-              </mesh>
-              <mesh position={[0, -0.14, 0]}>
-                <boxGeometry args={[0.24, 0.07, 0.16]} />
+              <mesh position={[0, -0.135, 0]}>
+                <boxGeometry args={[0.07, 0.016, 0.08]} />
                 <meshStandardMaterial color="#44403c" metalness={0.6} roughness={0.4} />
               </mesh>
-              <PitchRam pitch={pitch} />
+              <Piston a={[0, -0.18, -0.04]} b={pitchPin} barrel={0.06} bore={0.012} rod={0.006} />
+
               <group rotation={[pitch, 0, 0]}>
-                <mesh position={[0, -0.06, 0]}>
-                  <boxGeometry args={[0.14, 0.045, 0.95]} />
+                <mesh position={[0, -0.045, 0]}>
+                  <boxGeometry args={[0.05, 0.012, 0.2]} />
                   <meshStandardMaterial color="#292524" metalness={0.58} roughness={0.42} />
                 </mesh>
-                <RollRam roll={roll} />
+                <Piston a={[0.045, -0.09, 0.06]} b={rollPin} barrel={0.05} bore={0.011} rod={0.0055} />
+
                 <group rotation={[0, 0, roll]}>
-                  <mesh position={[0, -0.015, 0]} receiveShadow>
-                    <boxGeometry args={[0.56, 0.028, 1.72]} />
+                  <mesh position={[0, -0.055, 0.02]} receiveShadow>
+                    <boxGeometry args={[0.28, 0.01, 0.5]} />
                     <meshStandardMaterial color="#0c0a09" metalness={0.3} roughness={0.78} />
                   </mesh>
+                  <group name="rider-eye" position={[0, 1.5, 0.16]} />
                   {children}
                 </group>
               </group>

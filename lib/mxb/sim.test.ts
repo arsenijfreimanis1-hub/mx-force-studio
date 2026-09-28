@@ -3,8 +3,9 @@ import { test } from "node:test";
 import { DEFAULT_SANDBOX, restTelemetry } from "./defaults";
 import { SCENARIOS, telemetryForScenario } from "./demo";
 import { buildForceModel } from "./forces";
-import { ACTUATOR_LIMIT } from "./motion";
-import { riderPose } from "./rider";
+import { ACTUATOR_LIMIT, basePose } from "./motion";
+import { frameAt, recordingDuration, type RecordingFrame } from "./recording";
+import { neutralRider, riderPose } from "./rider";
 import { createSim, stepSim } from "./sim";
 import type { Telemetry } from "./types";
 
@@ -259,12 +260,33 @@ test("rider weight shifts with the bike and the head stays level", () => {
     throwDir: { x: 0, y: 0, z: 0 },
   };
   const coast = riderPose(restTelemetry(), riding, 0);
-  const brake = riderPose(
-    restTelemetry({ frontBrake: 1, accelG: { x: 0, y: 1.1, z: -0.8 }, pitch: -6 }),
+  const stopped = riderPose(
+    restTelemetry({
+      frontBrake: 1,
+      rearBrake: 1,
+      throttle: 1,
+      rpm: 11000,
+      accelG: { x: 0, y: 1.1, z: -0.8 },
+      pitch: -6,
+    }),
     riding,
     0,
   );
-  assert.ok(brake.hip[2] < coast.hip[2]);
+  assert.ok(Math.abs(stopped.hip[2] - coast.hip[2]) < 1e-6);
+  assert.ok(Math.abs(stopped.torsoPitch - coast.torsoPitch) < 1e-6);
+
+  const brake = riderPose(
+    restTelemetry({
+      frontBrake: 1,
+      accelG: { x: 0, y: 1.1, z: -0.8 },
+      pitch: -6,
+      speedMs: 12,
+      wheelSpeed: [10, 12],
+    }),
+    riding,
+    0,
+  );
+  assert.ok(brake.hip[2] < coast.hip[2] - 0.04);
   assert.ok(brake.torsoPitch > coast.torsoPitch);
   assert.ok(brake.kneeBend > coast.kneeBend);
 
@@ -274,8 +296,99 @@ test("rider weight shifts with the bike and the head stays level", () => {
     30,
   );
   assert.ok(lean.leftKneeX < -0.12);
-  assert.ok(lean.hip[0] > 0);
+  assert.ok(lean.hip[0] > 0.08, `hip x ${lean.hip[0]}`);
   const chassis = (30 * Math.PI) / 180;
   const headWorld = chassis + lean.torsoRoll + lean.headRoll;
   assert.ok(Math.abs(headWorld) < 1e-6);
+});
+
+test("revving or braking at a stop does not surge or tilt the rig", () => {
+  const view = run(
+    restTelemetry({
+      throttle: 1,
+      frontBrake: 1,
+      rpm: 12000,
+      gear: 2,
+      accelG: { x: 0.4, y: 1, z: 0.7 },
+    }),
+    2,
+  );
+  assert.equal(view.crash.phase, "riding");
+  assert.ok(Math.abs(view.pose.surge) < 0.005, `surge ${view.pose.surge}`);
+  assert.ok(Math.abs(view.pose.sway) < 0.005, `sway ${view.pose.sway}`);
+  assert.ok(Math.abs(view.pose.pitch) < 0.5, `pitch ${view.pose.pitch}`);
+});
+
+test("a hard landing is rate-limited before the bars can snap", () => {
+  const sim = createSim();
+  const falling = restTelemetry({
+    accelG: { x: 0, y: 0.05, z: 0 },
+    velocity: { x: 0, y: -7, z: 12 },
+    pitch: 8,
+    wheelMaterial: [0, 0],
+    speedMs: 12,
+    wheelSpeed: [12, 12],
+  });
+  let view = stepSim(sim, falling, 0.02);
+  for (let i = 0; i < 20; i++) view = stepSim(sim, falling, 0.02);
+  assert.equal(view.crash.crashed, false);
+  assert.ok(view.pcgi > 0.4, `armed pcgi ${view.pcgi}`);
+  const before = view.pose.pitch;
+  const hit = restTelemetry({
+    accelG: { x: 0, y: 4.5, z: -0.2 },
+    velocity: { x: 0, y: -2, z: 12 },
+    pitch: -12,
+    pitchRate: 220,
+    wheelMaterial: [3, 3],
+    speedMs: 12,
+    wheelSpeed: [12, 12],
+  });
+  view = stepSim(sim, hit, 0.02);
+  assert.equal(view.crash.crashed, false);
+  assert.ok(view.pcgi > 0.5, `impact pcgi ${view.pcgi}`);
+  assert.ok(Math.abs(view.pose.pitch - before) < 0.7, `pitch step ${view.pose.pitch - before}`);
+});
+
+test("whoops do not trip the impact limiter", () => {
+  const sim = createSim();
+  let peak = 0;
+  for (let i = 0; i < 200; i++) {
+    const view = stepSim(sim, telemetryForScenario("whoops", i * 0.02, DEFAULT_SANDBOX), 0.02);
+    peak = Math.max(peak, view.pcgi);
+  }
+  assert.ok(peak < 0.15, `pcgi ${peak}`);
+});
+
+test("replay holds the recorded frame until the next sample", () => {
+  const riding = {
+    phase: "riding" as const,
+    crashed: false,
+    reasons: [] as string[],
+    separation: 0,
+    throwDir: { x: 0, y: 0, z: 0 },
+  };
+  const frames: RecordingFrame[] = [
+    {
+      t: 0,
+      telemetry: restTelemetry(),
+      pose: basePose(),
+      rider: neutralRider(),
+      crash: riding,
+      pcgi: 0,
+    },
+    {
+      t: 0.5,
+      telemetry: restTelemetry({ roll: 10 }),
+      pose: { ...basePose(), roll: 10 },
+      rider: neutralRider(),
+      crash: riding,
+      pcgi: 0.2,
+    },
+  ];
+  assert.equal(frameAt(frames, 0.4)?.pose.roll, 0);
+  assert.equal(frameAt(frames, 0.5)?.pose.roll, 10);
+  assert.equal(frameAt(frames, 2)?.pose.roll, 10);
+  assert.equal(frameAt(frames, 2)?.pcgi, 0.2);
+  assert.equal(recordingDuration(frames), 0.5);
+  assert.equal(frameAt([], 1), null);
 });

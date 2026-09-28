@@ -78,6 +78,12 @@ export type RigMemory = {
   unmatched: number;
   pose: RigPose;
   wasHome: boolean;
+  /** Pre-crash ground impact. 0 = clear, 1 = the bars are being protected. */
+  pcgi: number;
+  prevAy: number;
+  haveAy: boolean;
+  /** Armed while a fall is coming, through the hit, until the bike is calm. */
+  fallArmed: boolean;
 };
 
 const DEG = Math.PI / 180;
@@ -101,7 +107,65 @@ export function createRigMemory(): RigMemory {
     unmatched: 0,
     pose: basePose(),
     wasHome: false,
+    pcgi: 0,
+    prevAy: 1,
+    haveAy: false,
+    fallArmed: false,
   };
+}
+
+/**
+ * Sustained surge, sway, and tilt need the bike to actually be moving.
+ * Throttle and brake at a standstill are not acceleration.
+ */
+export function motionCueScale(t: Telemetry) {
+  const speed = Math.max(
+    Math.abs(t.speedMs),
+    Math.abs(t.wheelSpeed[0]),
+    0.5 * Math.abs(t.wheelSpeed[1]),
+  );
+  return clamp((speed - 1) / 2.5, 0, 1);
+}
+
+function onGround(t: Telemetry) {
+  return t.wheelMaterial[0] > 0 || t.wheelMaterial[1] > 0;
+}
+
+/**
+ * Pre-crash ground impact. A fall, a hard vertical hit, a violent pitch or
+ * roll rate, or a sharp vertical jerk closes the actuator rates before the
+ * bars can snap a wrist. It engages on the sample that crosses the line and
+ * releases slowly, so one frame cannot punch through. Crash homing does not
+ * use this scale.
+ */
+function updatePcgi(mem: RigMemory, t: Telemetry, dt: number) {
+  const airborne = !onGround(t);
+  if (airborne && t.velocity.y < -1.5) mem.fallArmed = true;
+  if (!airborne && mem.fallArmed && t.accelG.y < 1.8 && t.velocity.y > -0.4) {
+    mem.fallArmed = false;
+  }
+
+  let jerk = 0;
+  if (mem.haveAy && dt > 1e-4) jerk = (t.accelG.y - mem.prevAy) / dt;
+  mem.prevAy = t.accelG.y;
+  mem.haveAy = true;
+
+  let threat = 0;
+  if (mem.fallArmed && airborne && t.velocity.y < -1.5) {
+    threat = Math.max(threat, clamp((-t.velocity.y - 1.5) / 6, 0, 1));
+  }
+  if (mem.fallArmed && t.accelG.y > 2.2) {
+    threat = Math.max(threat, clamp((t.accelG.y - 2.2) / 3.5, 0, 1));
+  }
+  threat = Math.max(threat, clamp((Math.abs(t.pitchRate) - 80) / 140, 0, 1));
+  threat = Math.max(threat, clamp((Math.abs(t.rollRate) - 90) / 180, 0, 1));
+  // Rising vertical G is the impact. Unloading into the air is not.
+  if (jerk > 18) {
+    threat = Math.max(threat, clamp((jerk - 18) / 30, 0, 1));
+  }
+
+  mem.pcgi = threat > mem.pcgi ? threat : stepLowpass(mem.pcgi, threat, dt, 0.45);
+  return mem.pcgi;
 }
 
 function clamp(n: number, min: number, max: number) {
@@ -151,11 +215,14 @@ function seedFilters(mem: RigMemory, t: Telemetry) {
 function commands(mem: RigMemory, t: Telemetry, dt: number): RigPose {
   const rollRad = clamp(t.roll, -70, 70) * DEG;
   const pitchRad = clamp(t.pitch, -50, 50) * DEG;
+  const moving = motionCueScale(t);
   // Coordinated lean puts kinematic lateral G at -tan(roll) (positive roll = left).
   const expectedLateral = -Math.tan(rollRad);
-  const residualLateral = t.accelG.x - expectedLateral;
+  const residualLateral = (t.accelG.x - expectedLateral) * moving;
   // Nose-up pitch already tilts gravity rearward by sin(pitch) in G.
-  const unmatched = t.accelG.z - Math.sin(pitchRad);
+  const unmatched = (t.accelG.z - Math.sin(pitchRad)) * moving;
+  // PCGI softens the spikes. Chassis pitch and roll are still followed, just slower.
+  const soften = 1 - 0.65 * mem.pcgi;
 
   const sway = clamp(
     0.065 * stepHighpass(mem.sway, residualLateral, dt, 0.45),
@@ -163,7 +230,7 @@ function commands(mem: RigMemory, t: Telemetry, dt: number): RigPose {
     ACTUATOR_LIMIT.sway,
   );
   const heave = clamp(
-    0.05 * stepHighpass(mem.heave, t.accelG.y - 1, dt, 0.35),
+    0.05 * soften * stepHighpass(mem.heave, t.accelG.y - 1, dt, 0.35),
     -ACTUATOR_LIMIT.heave,
     ACTUATOR_LIMIT.heave,
   );
@@ -175,8 +242,8 @@ function commands(mem: RigMemory, t: Telemetry, dt: number): RigPose {
 
   mem.unmatched = stepLowpass(mem.unmatched, unmatched, dt, 0.7);
   const tiltDeg = Math.atan(clamp(mem.unmatched, -1.2, 1.2)) * (180 / Math.PI) * 0.22;
-  const pitchKick = 0.012 * stepHighpass(mem.pitchRate, t.pitchRate, dt, 0.2);
-  const rollKick = 0.01 * stepHighpass(mem.rollRate, t.rollRate, dt, 0.2);
+  const pitchKick = 0.012 * soften * stepHighpass(mem.pitchRate, t.pitchRate, dt, 0.2);
+  const rollKick = 0.01 * soften * stepHighpass(mem.rollRate, t.rollRate, dt, 0.2);
 
   const pitch = clamp(t.pitch + tiltDeg + pitchKick, -ACTUATOR_LIMIT.pitch, ACTUATOR_LIMIT.pitch);
   const roll = clamp(t.roll + rollKick, -ACTUATOR_LIMIT.roll, ACTUATOR_LIMIT.roll);
@@ -184,7 +251,7 @@ function commands(mem: RigMemory, t: Telemetry, dt: number): RigPose {
   // Longitudinal onset the current pitch does not already represent.
   const represented = Math.sin(mem.pose.pitch * DEG);
   const surge = clamp(
-    0.08 * stepHighpass(mem.surge, t.accelG.z - represented, dt, 0.55),
+    0.08 * stepHighpass(mem.surge, (t.accelG.z - represented) * moving, dt, 0.55),
     -ACTUATOR_LIMIT.surge,
     ACTUATOR_LIMIT.surge,
   );
@@ -197,8 +264,10 @@ export function stepRig(mem: RigMemory, t: Telemetry, dt: number, home: boolean)
   if (!home && mem.wasHome) seedFilters(mem, t);
   mem.wasHome = home;
 
+  const pcgi = updatePcgi(mem, t, step);
   const target = home ? basePose() : commands(mem, t, step);
-  const scale = home ? HOME_RATE : 1;
+  // Full PCGI leaves about 30% of the riding rate: pitch ~21°/s, roll ~27°/s, heave ~0.2 m/s.
+  const scale = home ? HOME_RATE : 1 - 0.7 * pcgi;
   const next = basePose();
   (Object.keys(target) as ActuatorId[]).forEach((id) => {
     next[id] = slew(mem.pose[id], target[id], RATE[id] * scale, step);

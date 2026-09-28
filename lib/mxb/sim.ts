@@ -9,6 +9,8 @@ export type SimView = {
   pose: RigPose;
   crash: CrashAssessment;
   rider: RiderPose;
+  /** 0–1 pre-crash ground impact limiter. */
+  pcgi: number;
 };
 
 export type SimMemory = {
@@ -34,5 +36,6 @@ export function stepSim(sim: SimMemory, raw: Telemetry, dt: number): SimView {
     pose,
     crash,
     rider: riderPose(telemetry, crash, pose.roll),
+    pcgi: sim.rig.pcgi,
   };
 }

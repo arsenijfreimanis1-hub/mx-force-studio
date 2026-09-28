@@ -1,12 +1,15 @@
 import type { CrashAssessment } from "./crash";
+import { motionCueScale } from "./motion";
 import type { Telemetry } from "./types";
 
 /**
  * Rider pose in the chassis frame. The chassis roll is whatever the rig is
- * actually doing. The rider does not copy that roll: hips go to the outside,
- * the torso stays more upright, and the head is held level in the world.
- * Braking shifts the hips back and the chest down; a wheelie brings them
- * forward. Vertical load and fork travel bend the knees.
+ * actually doing. The rider does not copy that roll: hips slide to the
+ * outside of the lean, the torso stays more upright, and the head is held
+ * level in the world. Braking and drive shift the hips only once the bike
+ * is actually moving — a stationary rev or a brake at a stop does not.
+ * A wheelie still moves the hips with the pitch. Vertical load and fork
+ * travel bend the knees.
  */
 export type RiderPose = {
   hip: [number, number, number];
@@ -60,14 +63,19 @@ export function riderPose(
   const gameRoll = (telemetry.roll * Math.PI) / 180;
   const shownRoll = (displayedRollDeg * Math.PI) / 180;
   const wheelie = clamp(telemetry.pitch / 25, 0, 1);
+  const moving = motionCueScale(telemetry);
+  const longShift = (-0.08 * brake - 0.04 * Math.max(-az, 0)) * moving;
 
-  const hipZ = (-0.08 * brake - 0.04 * Math.max(-az, 0) + 0.055 * wheelie) * w;
-  const hipX = Math.sin(gameRoll) * 0.06 * w;
+  const hipZ = (longShift + 0.055 * wheelie) * w;
+  // Outside of the lean, plus the lateral load once the bike is moving.
+  const hipX = (Math.sin(gameRoll) * 0.24 - telemetry.accelG.x * 0.05 * moving) * w;
   const frontTravel = clamp((0.31 - telemetry.suspLength[0]) / 0.31, 0, 1);
   const rearTravel = clamp((0.312 - telemetry.suspLength[1]) / 0.312, 0, 1);
   const kneeBend =
     clamp(
-      0.05 * Math.max(0, ay - 1) + 0.055 * brake + 0.045 * (frontTravel + rearTravel) * 0.5,
+      0.05 * Math.max(0, ay - 1) +
+        0.055 * brake * moving +
+        0.045 * (frontTravel + rearTravel) * 0.5,
       0,
       0.16,
     ) * w;
@@ -80,7 +88,7 @@ export function riderPose(
 
   const torsoRoll = -gameRoll * 0.48 * w;
   const torsoPitch =
-    ATTACK_PITCH + (0.24 * brake + 0.12 * Math.max(-az, 0) - 0.1 * wheelie) * w;
+    ATTACK_PITCH + ((0.24 * brake + 0.12 * Math.max(-az, 0)) * moving - 0.1 * wheelie) * w;
   const headRoll = -shownRoll - torsoRoll;
 
   const sep = crash.separation;
@@ -92,7 +100,7 @@ export function riderPose(
     kneeBend,
     leftKneeX,
     rightKneeX,
-    elbowBend: clamp(0.22 + kneeBend * 1.6 + brake * 0.25, 0.15, 0.85) * (riding ? 1 : 0.4),
+    elbowBend: clamp(0.22 + kneeBend * 1.6 + brake * 0.25 * moving, 0.15, 0.85) * (riding ? 1 : 0.4),
     steer: ((telemetry.steer * Math.PI) / 180) * w,
     separation: sep,
     throwOffset: [
