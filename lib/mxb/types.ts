@@ -130,6 +130,7 @@ export type ScenarioId =
   | "jump"
   | "landing"
   | "wheelie"
+  | "crash"
   | "sandbox";
 
 export type SandboxInputs = {
@@ -138,10 +139,23 @@ export type SandboxInputs = {
   rearBrake: number;
   steer: number;
   lean: number;
+  /** Rider fore/aft lean, -1 tuck … +1 sit back. */
+  leanFB: number;
+  /** Rider left/right lean offset, -1 left … +1 right. */
+  leanLR: number;
+  /** 0 = standing on the pegs, 1 = sitting. */
+  sit: number;
   pitch: number;
   speedKph: number;
   frontTravel: number;
   rearTravel: number;
   rpm: number;
   gear: number;
+};
+
+/** Rider body inputs that are not part of the MX Bikes plugin packet. */
+export type RiderBodyInputs = {
+  sit: number;
+  leanFB: number;
+  leanLR: number;
 };

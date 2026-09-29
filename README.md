@@ -1,6 +1,6 @@
 # MX Bikes Force Studio
 
-A garage visualizer for [MX Bikes](https://www.mx-bikes.com/). The bike stays put. The arrows move.
+A garage visualizer for [MX Bikes](https://www.mx-bikes.com/). The 250 sits on a six-joint motion rig. The arrows are the forces. The rider moves with the bike.
 
 Tuned for a **250 4-stroke** (YZ250F-class): 180 kg with rider (105 kg wet bike + 75 kg rider), 1.476 m wheelbase, 310 / 312 mm travel, 14,000 rpm. Livery can be swapped later.
 
@@ -46,7 +46,9 @@ npm run dev
 
 Open [http://127.0.0.1:43187](http://127.0.0.1:43187).
 
-- **Demo** — holeshot, braking, ruts, whoops, jump, landing, wheelie on the 250.
+- **Demo** — holeshot, braking, ruts, whoops, jump, landing, wheelie, and a crash that sends the rig home.
+- **Motion** — six serial actuators (yaw, surge, sway, heave, pitch, roll). Each joint is one degree of freedom. A four-post deck cannot surge, sway, or yaw, and its fourth post is redundant. This is not a Stewart platform.
+- **Crash** — the game flag, a tip-over, an endo, a loop-out, a violent rate, or a cased landing. Airborne whips are not crashes. On a crash every actuator returns to its base length and stays there until the bike is upright again.
 - **Sandbox** — sliders for throttle, brakes, lean, pitch, speed, and suspension travel.
 - **Live** — UDP from the custom MX Bikes plugin.
 

@@ -251,7 +251,8 @@ __declspec(dllexport) void RunTelemetry(void *_pData, int _iDataSize, float _fTi
 		d->m_fSpeedometer,
 		d->m_fPosX, d->m_fPosY, d->m_fPosZ,
 		d->m_fVelocityX, d->m_fVelocityY, d->m_fVelocityZ,
-		d->m_fAccelerationX, d->m_fAccelerationY, d->m_fAccelerationZ,
+		/* PiBoSo reports m/s^2. The studio's accelG channels are in G. */
+		d->m_fAccelerationX / 9.80665f, d->m_fAccelerationY / 9.80665f, d->m_fAccelerationZ / 9.80665f,
 		d->m_fYaw, d->m_fPitch, d->m_fRoll,
 		d->m_fYawVelocity, d->m_fPitchVelocity, d->m_fRollVelocity,
 		d->m_afSuspLength[0], d->m_afSuspLength[1],

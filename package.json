@@ -3,10 +3,11 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "next dev --hostname 0.0.0.0 --port 43187",
+    "dev": "next dev --hostname 127.0.0.1 --port 43187",
     "build": "next build",
-    "start": "next start --hostname 0.0.0.0 --port 43187",
+    "start": "next start --hostname 127.0.0.1 --port 43187",
     "lint": "eslint",
+    "test": "node --import tsx --test lib/mxb/sim.test.ts lib/mxb/controls.test.ts",
     "bridge": "node bridge/udp-bridge.mjs",
     "bridge:proxy": "python3 bridge/mxb_proxy_bridge.py",
     "plugin:build": "bash plugin/build.sh"
@@ -34,6 +35,7 @@
     "eslint": "^9",
     "eslint-config-next": "16.3.5",
     "tailwindcss": "^4",
+    "tsx": "^4.23.15",
     "typescript": "^5"
   }
 }

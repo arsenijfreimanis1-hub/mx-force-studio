@@ -24,6 +24,11 @@ export const SCENARIOS: { id: ScenarioId; name: string; blurb: string }[] = [
   { id: "jump", name: "In the air", blurb: "Both tires unloaded. Gravity still acts; normals go to zero." },
   { id: "landing", name: "Jump landing", blurb: "Vertical G spike. Forks and shock eat the hit." },
   { id: "wheelie", name: "Wheelie", blurb: "Front in the air, all drive and weight on the rear." },
+  {
+    id: "crash",
+    name: "Crash",
+    blurb: "The rut hooks and the bike tips. The rig detects it and every actuator returns to base.",
+  },
   { id: "sandbox", name: "Sandbox", blurb: "Drag each input yourself and watch the force arrows." },
 ];
 
@@ -164,8 +169,12 @@ export function telemetryForScenario(id: ScenarioId, time: number, sandbox: Sand
       });
     }
     case "whoops": {
-      const bump = Math.sin(t * 10.5);
-      const bump2 = Math.sin(t * 10.5 + 0.9);
+      const omega = 10.5;
+      const bump = Math.sin(t * omega);
+      const bump2 = Math.sin(t * omega + 0.9);
+      // Shaft speed is the derivative of length, so damping leads the spring.
+      const vel = omega * Math.cos(t * omega);
+      const vel2 = omega * Math.cos(t * omega + 0.9);
       const speed = 15;
       return restTelemetry({
         time: t,
@@ -174,8 +183,9 @@ export function telemetryForScenario(id: ScenarioId, time: number, sandbox: Sand
         speedMs: speed,
         accelG: { x: 0, y: 1 + bump * 0.85, z: 0.12 },
         pitch: bump * 4,
+        pitchRate: vel * 4,
         suspLength: [0.2 + bump * 0.07, 0.2 + bump2 * 0.08],
-        suspVelocity: [bump * 1.4, bump2 * 1.6],
+        suspVelocity: [vel * 0.07, vel2 * 0.08],
         throttle: 0.55,
         wheelSpeed: [speed, speed],
       });
@@ -229,6 +239,61 @@ export function telemetryForScenario(id: ScenarioId, time: number, sandbox: Sand
         wheelMaterial: [0, 3],
         steer: wave * 4,
         steerTorqueNm: wave * 10,
+      });
+    }
+    case "crash": {
+      const phase = t % 9;
+      if (phase < 3.2) {
+        const lean = 28 + Math.sin(t * 2) * 4;
+        const speed = 13;
+        return restTelemetry({
+          time: t,
+          rpm: 9000,
+          gear: 3,
+          speedMs: speed,
+          accelG: { x: -0.7, y: 1.05, z: 0.1 },
+          roll: lean,
+          rollRate: Math.cos(t * 2) * 8,
+          steer: -6,
+          throttle: 0.5,
+          suspLength: [0.18, 0.17],
+          wheelSpeed: [speed, speed],
+          position: { x: 0, y: 0, z: phase * speed },
+          velocity: { x: -0.4, y: 0, z: speed },
+        });
+      }
+      if (phase < 5.4) {
+        const u = (phase - 3.2) / 2.2;
+        const roll = lerp(36, 92, Math.min(1, u * 1.4));
+        const speed = lerp(12, 3, u);
+        return restTelemetry({
+          time: t,
+          rpm: 6400,
+          gear: 3,
+          speedMs: speed,
+          accelG: { x: -1.6, y: lerp(1.2, 2.2, u), z: -0.35 },
+          roll,
+          rollRate: lerp(80, 260, Math.min(1, u * 1.6)),
+          pitch: lerp(2, -10, u),
+          steer: -22,
+          throttle: 0.15,
+          suspLength: [0.1, 0.12],
+          wheelSpeed: [speed * 0.7, speed * 0.9],
+          crashed: u > 0.55,
+          position: { x: -u * 1.5, y: 0.05, z: 41 + u * 3 },
+          velocity: { x: -4.5, y: 0.6, z: speed },
+        });
+      }
+      return restTelemetry({
+        time: t,
+        rpm: 1900,
+        gear: 1,
+        speedMs: 0.5,
+        accelG: { x: 0, y: 1, z: 0 },
+        position: { x: 3, y: 0.4, z: 6 },
+        velocity: { x: 0, y: 0, z: 0.5 },
+        wheelSpeed: [0.5, 0.5],
+        crashed: false,
       });
     }
     default:

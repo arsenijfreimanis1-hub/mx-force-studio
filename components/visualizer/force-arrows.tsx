@@ -2,18 +2,35 @@
 
 import { Html } from "@react-three/drei";
 import * as THREE from "three";
-import type { ForceId, ForceVector } from "@/lib/mxb/types";
+import type { ForceId, ForceVector, Vec3 } from "@/lib/mxb/types";
 
 const G_LEN = 1.15;
+
+const WORLD_VERTICAL: Set<ForceId> = new Set(["gravity", "frontNormal", "rearNormal"]);
+
+/** Inverse of Rx(pitch) then Rz(roll), so a world-vertical arrow stays vertical on the deck. */
+function worldToDeck(world: Vec3, pitch: number, roll: number): Vec3 {
+  const cp = Math.cos(pitch);
+  const sp = Math.sin(pitch);
+  const y = world.y * cp + world.z * sp;
+  const z = -world.y * sp + world.z * cp;
+  const cr = Math.cos(roll);
+  const sr = Math.sin(roll);
+  return { x: world.x * cr + y * sr, y: -world.x * sr + y * cr, z };
+}
 
 export function ForceArrows({
   forces,
   massKg,
   hidden,
+  pitch = 0,
+  roll = 0,
 }: {
   forces: ForceVector[];
   massKg: number;
   hidden: Set<ForceId>;
+  pitch?: number;
+  roll?: number;
 }) {
   const scale = G_LEN / (massKg * 9.80665);
 
@@ -25,8 +42,11 @@ export function ForceArrows({
           2.4,
           Math.max(0.18, force.magnitude * (force.kind === "moment" ? 0.012 : scale)),
         );
+        const direction = WORLD_VERTICAL.has(force.id)
+          ? worldToDeck(force.direction, pitch, roll)
+          : force.direction;
         return (
-          <ForceArrow key={force.id} force={force} length={length} />
+          <ForceArrow key={force.id} force={{ ...force, direction }} length={length} />
         );
       })}
     </group>
