@@ -1,16 +1,18 @@
 import type { CrashAssessment } from "./crash";
 import { motionCueScale } from "./motion";
-import type { Telemetry } from "./types";
+import type { RiderBodyInputs, Telemetry } from "./types";
 
 /**
  * Rider pose in the chassis frame. The chassis roll is whatever the rig is
  * actually doing. The rider does not copy that roll: hips slide to the
  * outside of the lean, the torso stays more upright, and the head is held
- * level in the world. Braking and drive shift the hips only once the bike
- * is actually moving — a stationary rev or a brake at a stop does not.
- * A wheelie still moves the hips with the pitch. Vertical load and fork
- * travel bend the knees.
+ * level in the world. Sit, F/B lean, and L/R lean come from the user's
+ * controller binds (or the sandbox). Braking and drive shift the hips only
+ * once the bike is actually moving. A wheelie still moves the hips with the
+ * pitch. Vertical load and fork travel bend the knees.
  */
+
+export const NEUTRAL_BODY: RiderBodyInputs = { sit: 0, leanFB: 0, leanLR: 0 };
 export type RiderPose = {
   hip: [number, number, number];
   torsoPitch: number;
@@ -54,6 +56,7 @@ export function riderPose(
   telemetry: Telemetry,
   crash: CrashAssessment,
   displayedRollDeg: number,
+  body: RiderBodyInputs = NEUTRAL_BODY,
 ): RiderPose {
   const riding = crash.phase === "riding";
   const w = riding ? 1 : 0;
@@ -64,31 +67,40 @@ export function riderPose(
   const shownRoll = (displayedRollDeg * Math.PI) / 180;
   const wheelie = clamp(telemetry.pitch / 25, 0, 1);
   const moving = motionCueScale(telemetry);
+  const sit = clamp(body.sit, 0, 1) * w;
+  const leanFB = clamp(body.leanFB, -1, 1) * w;
+  const leanLR = clamp(body.leanLR, -1, 1) * w;
   const longShift = (-0.08 * brake - 0.04 * Math.max(-az, 0)) * moving;
 
-  const hipZ = (longShift + 0.055 * wheelie) * w;
-  // Outside of the lean, plus the lateral load once the bike is moving.
-  const hipX = (Math.sin(gameRoll) * 0.24 - telemetry.accelG.x * 0.05 * moving) * w;
+  // Sit slides the hips back and down onto the seat; F/B lean tucks or sits up.
+  const hipZ = (longShift + 0.055 * wheelie - 0.07 * sit + 0.05 * leanFB) * w;
+  // Outside of the lean, plus rider L/R lean and lateral load once moving.
+  const hipX =
+    (Math.sin(gameRoll) * 0.24 + leanLR * 0.1 - telemetry.accelG.x * 0.05 * moving) * w;
   const frontTravel = clamp((0.31 - telemetry.suspLength[0]) / 0.31, 0, 1);
   const rearTravel = clamp((0.312 - telemetry.suspLength[1]) / 0.312, 0, 1);
   const kneeBend =
     clamp(
       0.05 * Math.max(0, ay - 1) +
         0.055 * brake * moving +
-        0.045 * (frontTravel + rearTravel) * 0.5,
+        0.045 * (frontTravel + rearTravel) * 0.5 +
+        0.09 * (1 - sit) -
+        0.04 * sit,
       0,
-      0.16,
+      0.18,
     ) * w;
   const light = ay < 0.85 ? clamp((1 - ay) * 0.035, 0, 0.045) * w : 0;
-  const hipY = -kneeBend + light;
+  const hipY = (-kneeBend + light - 0.045 * sit) * (riding ? 1 : 0);
 
   const inside = Math.sin(gameRoll);
-  const leftKneeX = -0.1 - Math.max(inside, 0) * 0.16 * w;
-  const rightKneeX = 0.1 + Math.max(-inside, 0) * 0.16 * w;
+  const leftKneeX = -0.1 - Math.max(inside, 0) * 0.16 * w - Math.max(leanLR, 0) * 0.04 * w;
+  const rightKneeX = 0.1 + Math.max(-inside, 0) * 0.16 * w + Math.max(-leanLR, 0) * 0.04 * w;
 
-  const torsoRoll = -gameRoll * 0.48 * w;
+  const torsoRoll = (-gameRoll * 0.48 + leanLR * 0.22) * w;
   const torsoPitch =
-    ATTACK_PITCH + ((0.24 * brake + 0.12 * Math.max(-az, 0)) * moving - 0.1 * wheelie) * w;
+    ATTACK_PITCH * (1 - 0.55 * sit) +
+    ((0.24 * brake + 0.12 * Math.max(-az, 0)) * moving - 0.1 * wheelie - 0.18 * leanFB + 0.12 * sit) *
+      w;
   const headRoll = -shownRoll - torsoRoll;
 
   const sep = crash.separation;

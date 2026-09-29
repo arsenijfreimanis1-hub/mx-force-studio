@@ -18,6 +18,10 @@ if exist "%LocalAppData%\Programs\Git\cmd\git.exe" set "PATH=%LocalAppData%\Prog
 if exist "%ProgramFiles%\nodejs\node.exe" set "PATH=%ProgramFiles%\nodejs;%PATH%"
 if exist "%LocalAppData%\Programs\nodejs\node.exe" set "PATH=%LocalAppData%\Programs\nodejs;%PATH%"
 
+set "PORT=43187"
+set "HOST=127.0.0.1"
+
+call :status 5 "Looking for Node.js..."
 where node >nul 2>nul
 if errorlevel 1 goto :need_node
 
@@ -25,27 +29,71 @@ call :listening
 if "%LISTENING%"=="1" goto :already
 
 if not exist "node_modules\" (
-  echo Installing packages. This window stays open until that finishes.
+  call :status 20 "Installing packages..."
+  echo.
   call npm install
   if errorlevel 1 goto :install_fail
 )
 
-echo Starting Force Studio at http://127.0.0.1:43187
+set "RUNMODE=dev"
+if exist ".next\BUILD_ID" (
+  set "RUNMODE=start"
+)
+if exist ".next\standalone\server.js" (
+  set "RUNMODE=standalone"
+)
+
+if "%RUNMODE%"=="dev" if not exist ".next\BUILD_ID" (
+  call :status 45 "Building a local copy for offline use..."
+  echo.
+  call npm run build
+  if not errorlevel 1 (
+    if exist ".next\standalone\server.js" (
+      set "RUNMODE=standalone"
+    ) else if exist ".next\BUILD_ID" (
+      set "RUNMODE=start"
+    )
+  )
+)
+
+call :status 80 "Starting Force Studio..."
+echo.
+echo Force Studio is starting as standalone software on this PC.
 echo Leave this window open. Close it when you want the app to stop.
 echo.
 
-start "" powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command "$deadline=(Get-Date).AddSeconds(90); while((Get-Date) -lt $deadline){ try { $client=New-Object System.Net.Sockets.TcpClient; $client.Connect('127.0.0.1',43187); $client.Close(); Start-Process 'http://127.0.0.1:43187'; break } catch { Start-Sleep -Seconds 1 } }"
+if "%RUNMODE%"=="standalone" (
+  if exist "public\" if not exist ".next\standalone\public\" xcopy /E /I /Y "public" ".next\standalone\public" >nul
+  if exist ".next\static\" if not exist ".next\standalone\.next\static\" (
+    if not exist ".next\standalone\.next\" mkdir ".next\standalone\.next" >nul
+    xcopy /E /I /Y ".next\static" ".next\standalone\.next\static" >nul
+  )
+)
 
-call npm run dev
+start "" powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command "$deadline=(Get-Date).AddSeconds(120); while((Get-Date) -lt $deadline){ try { $client=New-Object System.Net.Sockets.TcpClient; $client.Connect('127.0.0.1',%PORT%); $client.Close(); $url='http://127.0.0.1:%PORT%'; $edge=Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application\msedge.exe'; if (-not (Test-Path $edge)) { $edge=Join-Path $env:ProgramFiles 'Microsoft\Edge\Application\msedge.exe' }; $chrome=Join-Path ${env:ProgramFiles(x86)} 'Google\Chrome\Application\chrome.exe'; if (-not (Test-Path $chrome)) { $chrome=Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe' }; if (Test-Path $edge) { Start-Process $edge -ArgumentList @(\"--app=$url\",\"--new-window\") } elseif (Test-Path $chrome) { Start-Process $chrome -ArgumentList @(\"--app=$url\",\"--new-window\") } else { Start-Process $url }; break } catch { Start-Sleep -Seconds 1 } }"
+
+call :status 100 "Force Studio is running."
+echo.
+echo.
+if "%RUNMODE%"=="standalone" (
+  set "PORT=%PORT%"
+  set "HOSTNAME=%HOST%"
+  node ".next\standalone\server.js"
+) else if "%RUNMODE%"=="start" (
+  call npm start
+) else (
+  call npm run dev
+)
 echo.
 echo Force Studio stopped.
 pause
 goto :eof
 
 :already
-echo Force Studio is already running.
-call :popup "Force Studio is already running." "Opening it in the browser. No files will be changed." Information
-start "" "http://127.0.0.1:43187"
+call :status 100 "Force Studio is already running."
+echo.
+call :popup "Force Studio is already running." "Opening the app window. No files will be changed." Information
+start "" powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command "$url='http://127.0.0.1:%PORT%'; $edge=Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application\msedge.exe'; if (-not (Test-Path $edge)) { $edge=Join-Path $env:ProgramFiles 'Microsoft\Edge\Application\msedge.exe' }; $chrome=Join-Path ${env:ProgramFiles(x86)} 'Google\Chrome\Application\chrome.exe'; if (-not (Test-Path $chrome)) { $chrome=Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe' }; if (Test-Path $edge) { Start-Process $edge -ArgumentList @(\"--app=$url\",\"--new-window\") } elseif (Test-Path $chrome) { Start-Process $chrome -ArgumentList @(\"--app=$url\",\"--new-window\") } else { Start-Process $url }"
 goto :eof
 
 :need_node
@@ -61,8 +109,12 @@ goto :eof
 
 :listening
 set "LISTENING=0"
-netstat -ano | findstr /R /C:":43187 " | findstr /I "LISTENING" >nul
+netstat -ano | findstr /R /C:":%PORT% " | findstr /I "LISTENING" >nul
 if not errorlevel 1 set "LISTENING=1"
+exit /b 0
+
+:status
+powershell.exe -NoProfile -Command "$p=[int]%1; if($p -lt 0){$p=0}; if($p -gt 100){$p=100}; $w=28; $f=[int][math]::Round($p/100.0*$w); $bar=('#'*$f).PadRight($w,'-'); $line=('[{0}] {1,3}%%  {2}' -f $bar,$p,'%~2'); if($line.Length -gt 110){$line=$line.Substring(0,107)+'...'}; Write-Host ('`r'+$line.PadRight(110)) -NoNewline"
 exit /b 0
 
 :popup

@@ -4,9 +4,11 @@ This folder holds the Windows tools for the app. Double-click the .cmd files.
 Do not double-click the .ps1 files; Windows may open those in a text editor.
 
 starter.cmd
-  Starts Force Studio and opens http://127.0.0.1:43187
+  Starts Force Studio as standalone software on this PC.
+  A progress bar at the top of the window tells you what is happening.
+  The app opens in its own window when Edge or Chrome is installed.
   Leave the black window open while you use the app. Close that window to stop it.
-  The first run installs packages. That can take a few minutes.
+  The first run may install packages and build a local copy for offline use.
   A fresh Node.js install is found without signing out of Windows.
   If Node.js is missing, a popup stays in front and no files are changed.
   Install Node.js, close Command Prompt, open a new one, then run starter again:
@@ -14,6 +16,7 @@ starter.cmd
 
 updater.cmd
   Looks for a newer copy of Force Studio on origin/main.
+  A progress bar and one status line tell you each step while it works.
   Git may open its own sign-in window if this PC is not signed in yet. Finish that
   window and the updater continues. Cancel in that window changes nothing.
   Before it changes anything, a Windows popup stays in front and lists every file
@@ -26,8 +29,15 @@ updater.cmd
   changes nothing. Enter does not press Update or Update anyway.
   If you already edited a file the update would replace, the popup names those
   files and changes nothing.
-  When the update finishes, another popup repeats the files that were changed.
+  When the update finishes, the same popup style shows the latest update that was
+  downloaded and the files that changed. The updater does not start Force Studio.
   The black window stays open until you press a key.
+
+plugins.cmd
+  Opens the MX Bikes plugins folder where mxb_force_studio.dlo belongs.
+  Prefer a folder that already has the Force Studio plugin files.
+  If MX Bikes is installed but the plugin is not there yet, the folder still opens
+  so you can copy mxb_force_studio.dlo and force_studio.ini into it.
 
 delete.cmd
   Removes Force Studio from this PC.
@@ -41,6 +51,7 @@ delete.cmd
 Live MX Bikes
   starter opens the garage. To drive it from the game, copy
   plugin\mxb_force_studio.dlo and plugin\force_studio.ini into the MX Bikes
-  plugins folder, then in a second Command Prompt from the app folder run:
+  plugins folder (plugins.cmd opens that folder), then in a second Command Prompt
+  from the app folder run:
     npm run bridge
   In the garage, switch the source to Live.

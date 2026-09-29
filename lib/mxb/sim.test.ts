@@ -297,6 +297,21 @@ test("rider weight shifts with the bike and the head stays level", () => {
   );
   assert.ok(lean.leftKneeX < -0.12);
   assert.ok(lean.hip[0] > 0.08, `hip x ${lean.hip[0]}`);
+  const sitting = riderPose(
+    restTelemetry({ roll: 0, wheelMaterial: [3, 3] }),
+    riding,
+    0,
+    { sit: 1, leanFB: 0.4, leanLR: 0.5 },
+  );
+  const standing = riderPose(
+    restTelemetry({ roll: 0, wheelMaterial: [3, 3] }),
+    riding,
+    0,
+    { sit: 0, leanFB: 0, leanLR: 0 },
+  );
+  assert.ok(sitting.hip[2] < standing.hip[2] - 0.02, `sit hip z ${sitting.hip[2]} vs ${standing.hip[2]}`);
+  assert.ok(sitting.hip[0] > standing.hip[0] + 0.03, `rider lean lr ${sitting.hip[0]}`);
+  assert.ok(sitting.torsoPitch < standing.torsoPitch, `sit torso ${sitting.torsoPitch}`);
   const chassis = (30 * Math.PI) / 180;
   const headWorld = chassis + lean.torsoRoll + lean.headRoll;
   assert.ok(Math.abs(headWorld) < 1e-6);

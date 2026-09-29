@@ -16,6 +16,29 @@ $env:GIT_PAGER = 'cat'
 
 $AppRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 
+function Write-Status {
+  param(
+    [int]$Percent,
+    [string]$Text
+  )
+  if ($Percent -lt 0) { $Percent = 0 }
+  if ($Percent -gt 100) { $Percent = 100 }
+  $width = 28
+  $filled = [int][math]::Round(($Percent / 100.0) * $width)
+  if ($filled -gt $width) { $filled = $width }
+  if ($filled -lt 0) { $filled = 0 }
+  $bar = ('#' * $filled).PadRight($width, '-')
+  $line = ('[{0}] {1,3}%  {2}' -f $bar, $Percent, $Text)
+  if ($line.Length -gt 110) { $line = $line.Substring(0, 107) + '...' }
+  Write-Host ("`r" + $line.PadRight(110)) -NoNewline
+}
+
+function Write-StatusDone {
+  param([string]$Text)
+  Write-Host ''
+  Write-Host $Text
+}
+
 function Show-Notice {
   param(
     [string]$Message,
@@ -238,6 +261,7 @@ function Get-PackageFolderChanges {
 }
 
 try {
+  Write-Status 5 'Checking Force Studio folder...'
   Set-Location -LiteralPath $AppRoot
   $packagePath = Join-Path $AppRoot 'package.json'
   if (-not (Test-Path -LiteralPath $packagePath)) {
@@ -248,6 +272,7 @@ try {
     throw 'This updater only runs inside Force Studio. Nothing was changed.'
   }
 
+  Write-Status 12 'Looking for Git...'
   if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
     throw "Git is not installed, so the updater cannot tell which files would change. Nothing was changed.`r`n`r`nInstall Git from https://git-scm.com/download/win and leave the option for command line and third-party software checked. Then double-click updater again."
   }
@@ -256,7 +281,7 @@ try {
     throw 'This copy of Force Studio is not a git folder, so the updater cannot tell which files would change. Nothing was changed.'
   }
 
-  Write-Host 'Checking the update server...'
+  Write-Status 22 'Fetching the latest update...'
   $fetch = Invoke-Git fetch --prune origin
   if ($fetch.Code -ne 0) {
     $detail = $fetch.Text
@@ -265,6 +290,7 @@ try {
     throw "Could not reach the update server. Nothing was changed.`r`n`r`n$detail"
   }
 
+  Write-Status 35 'Finding the update branch...'
   $upstreamName = $null
   $mainCheck = Invoke-Git rev-parse --verify --quiet origin/main
   if ($mainCheck.Code -eq 0 -and $mainCheck.Text) {
@@ -297,10 +323,12 @@ try {
   $branch = (Invoke-Git rev-parse --abbrev-ref HEAD).Text
 
   if ($head -eq $remoteHash) {
+    Write-StatusDone 'Force Studio is already up to date.'
     Show-Notice "Force Studio is already up to date.`r`n`r`nBranch: $branch`r`nUpdate from: $upstreamName`r`n`r`nNo files will be changed."
     exit 0
   }
 
+  Write-Status 48 'Listing files in the update...'
   $ancestor = Invoke-Git merge-base --is-ancestor $head $remoteHash
   $canFastForward = ($ancestor.Code -eq 0)
   $status = Invoke-Git diff --name-status -M $head $remoteHash
@@ -312,6 +340,7 @@ try {
   $changes = @(Convert-NameStatus $status.Text)
   $fileLines = @($changes | ForEach-Object { Format-Change $_ })
 
+  Write-Status 58 'Checking package folders...'
   $packageTouched = @($changes | Where-Object {
       $_.Path -eq 'package.json' -or $_.Path -eq 'package-lock.json' -or $_.Detail -eq 'package.json' -or $_.Detail -eq 'package-lock.json'
     }).Count -gt 0
@@ -327,6 +356,7 @@ try {
     }
   }
 
+  Write-Status 66 'Checking for local edits...'
   $dirty = Invoke-Git status --porcelain
   $dirtyPaths = New-Object System.Collections.Generic.List[string]
   if ($dirty.Text) {
@@ -354,9 +384,11 @@ try {
     foreach ($line in $packageLines) { $allLines.Add($line) }
   }
 
+  Write-Status 72 'Waiting for you to confirm the file list...'
   $applyMode = $null
   if (-not $canFastForward) {
     if ($dirtyPaths.Count -gt 0) {
+      Write-StatusDone 'Update blocked by local edits.'
       $intro = "Nothing was changed. This folder has local edits, and the update is not a straight fast-forward, so the folder was left as it is.`r`nBranch: $branch    Update from: $upstreamName"
       $lines = New-Object System.Collections.Generic.List[string]
       $lines.Add('Local edits that block the update:')
@@ -420,6 +452,8 @@ try {
     }
   }
 
+  Write-Status 80 'Downloading and applying the update...'
+  Write-Host ''
   Write-Host 'Applying the update...'
   if ($applyMode -eq 'reset') {
     $branchShort = $upstreamName -replace '^origin/', ''
@@ -440,6 +474,7 @@ try {
   $installed = $false
   $installError = $null
   if ($packageTouched) {
+    Write-Status 90 'Reinstalling packages...'
     $npm = Get-Command npm.cmd -ErrorAction SilentlyContinue
     if (-not $npm) { $npm = Get-Command npm -ErrorAction SilentlyContinue }
     if (-not $npm) {
@@ -455,20 +490,24 @@ try {
     }
   }
 
+  Write-Status 100 'Update downloaded.'
+  Write-StatusDone 'Latest update downloaded. Force Studio was not started.'
+
   $doneLines = New-Object System.Collections.Generic.List[string]
   foreach ($line in $allLines) { $doneLines.Add($line) }
   if ($installed) {
     $doneLines.Add('')
     $doneLines.Add('node_modules was reinstalled to match the package folders listed above.')
   }
-  $doneIntro = 'Update finished. These files were changed:'
+  $doneIntro = "Latest update downloaded. These files changed:`r`nBranch: $branch    Update from: $upstreamName`r`nForce Studio was not started."
   if ($installError) {
-    $doneIntro = "Update finished with a package error.`r`n$installError`r`n`r`nThese files were changed:"
+    $doneIntro = "Latest update downloaded with a package error.`r`n$installError`r`n`r`nThese files changed:`r`nBranch: $branch    Update from: $upstreamName"
   }
   [void](Show-FileDialog -Title 'Force Studio updater' -Intro $doneIntro -Lines $doneLines.ToArray() -AcceptText 'OK')
   if ($installError) { exit 1 }
   exit 0
 } catch {
+  Write-Host ''
   $message = $_.Exception.Message
   if (-not $message) { $message = "$_" }
   Show-Notice $message 'Force Studio updater' 'Error'

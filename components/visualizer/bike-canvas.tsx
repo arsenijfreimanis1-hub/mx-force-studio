@@ -28,9 +28,9 @@ function setFov(camera: THREE.Camera, fov: number) {
 }
 
 /**
- * Orbit remembers where the user left the camera. POV sits at the rider's
- * eye and follows the rig, including a replay. Switching back restores the
- * saved orbit pose instead of leaving the camera inside the helmet.
+ * Orbit remembers the exact camera pose. POV follows the rider eye.
+ * Switching back restores that saved pose — OrbitControls must not keep a
+ * React `target` prop, or it would snap the look-at back to home / the bars.
  */
 function RigCamera({ mode }: { mode: CameraMode }) {
   const controls = useRef<OrbitControlsImpl>(null);
@@ -39,6 +39,8 @@ function RigCamera({ mode }: { mode: CameraMode }) {
     position: new THREE.Vector3(...HOME_POS),
     target: new THREE.Vector3(...HOME_TARGET),
   });
+  const restoring = useRef(0);
+  const seeded = useRef(false);
   const { camera, scene } = useThree();
   const look = useRef(new THREE.Quaternion());
   const eyePos = useRef(new THREE.Vector3());
@@ -46,29 +48,59 @@ function RigCamera({ mode }: { mode: CameraMode }) {
   const yawFlip = useRef(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI));
 
   useLayoutEffect(() => {
+    if (seeded.current || !controls.current) return;
+    controls.current.target.set(...HOME_TARGET);
+    controls.current.update();
+    seeded.current = true;
+  }, []);
+
+  useLayoutEffect(() => {
     const previous = modeRef.current;
     modeRef.current = mode;
     if (previous === mode) return;
+
     if (mode === "pov") {
       saved.current.position.copy(camera.position);
-      if (controls.current) saved.current.target.copy(controls.current.target);
+      if (controls.current) {
+        saved.current.target.copy(controls.current.target);
+        controls.current.enabled = false;
+      }
       return;
     }
+
+    // Back to orbit: put the camera exactly where it was before POV.
+    restoring.current = 8;
     camera.position.copy(saved.current.position);
     camera.up.set(0, 1, 0);
+    camera.lookAt(saved.current.target);
     setFov(camera, ORBIT_FOV);
     if (controls.current) {
+      controls.current.enabled = false;
       controls.current.target.copy(saved.current.target);
+      controls.current.update();
+      controls.current.enabled = true;
       controls.current.update();
     }
   }, [mode, camera]);
 
   useFrame(() => {
     if (modeRef.current === "orbit") {
+      if (restoring.current > 0) {
+        camera.position.copy(saved.current.position);
+        camera.up.set(0, 1, 0);
+        setFov(camera, ORBIT_FOV);
+        if (controls.current) {
+          controls.current.target.copy(saved.current.target);
+          controls.current.update();
+        }
+        restoring.current -= 1;
+        return;
+      }
       saved.current.position.copy(camera.position);
       if (controls.current) saved.current.target.copy(controls.current.target);
       return;
     }
+
     const eye = scene.getObjectByName("rider-eye");
     if (!eye) return;
     eye.updateWorldMatrix(true, false);
@@ -89,10 +121,10 @@ function RigCamera({ mode }: { mode: CameraMode }) {
         enablePan
         enableZoom
         enableRotate
+        enableDamping={false}
         maxPolarAngle={Math.PI / 2 - 0.02}
         minDistance={1.35}
         maxDistance={8}
-        target={HOME_TARGET}
       />
     </>
   );
