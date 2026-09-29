@@ -20,14 +20,14 @@ function mxbRootCandidates() {
 
 function findMxbRoot() {
   for (const root of mxbRootCandidates()) {
-    if (existsSync(root)) return root;
+    if (existsSync(/*turbopackIgnore: true*/ root)) return root;
   }
   return null;
 }
 
 function readText(path: string) {
   try {
-    return readFileSync(path, "utf8");
+    return readFileSync(/*turbopackIgnore: true*/ path, "utf8");
   } catch {
     return null;
   }
@@ -52,8 +52,8 @@ export async function GET() {
   const globalText = readText(globalPath) ?? "";
   let profile = parseGlobalProfile(globalText);
   const profilesDir = join(root, "profiles");
-  if (!profile && existsSync(profilesDir)) {
-    const names = readdirSync(profilesDir, { withFileTypes: true })
+  if (!profile && existsSync(/*turbopackIgnore: true*/ profilesDir)) {
+    const names = readdirSync(/*turbopackIgnore: true*/ profilesDir, { withFileTypes: true })
       .filter((entry) => entry.isDirectory())
       .map((entry) => entry.name);
     profile = names[0] ?? null;
