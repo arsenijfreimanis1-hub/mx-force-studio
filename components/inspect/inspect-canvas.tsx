@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef } from "react";
+import { Suspense, useEffect, useMemo, useRef } from "react";
 import { Canvas, useFrame, type ThreeEvent } from "@react-three/fiber";
 import { Grid, OrbitControls, useGLTF } from "@react-three/drei";
 import type { OrbitControls as OrbitControlsImpl } from "three-stdlib";
@@ -127,7 +127,9 @@ export function InspectCanvas(props: Omit<ModelProps, "controls">) {
       <directionalLight position={[3, 6, 3]} intensity={1.8} />
       <spotLight position={[-3, 4, -2]} intensity={1.1} angle={0.7} penumbra={0.6} color="#fdba74" />
       <hemisphereLight args={["#f5ebe0", "#2a2118", 0.45]} />
-      <SxModel {...props} controls={controls} />
+      <Suspense fallback={null}>
+        <SxModel {...props} controls={controls} />
+      </Suspense>
       <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.002, 0]} receiveShadow>
         <circleGeometry args={[1.1, 48]} />
         <meshBasicMaterial color="#000000" transparent opacity={0.35} />

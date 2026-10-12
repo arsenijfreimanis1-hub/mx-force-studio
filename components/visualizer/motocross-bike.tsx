@@ -324,7 +324,7 @@ function shoulderAt(
   return [hip[0] + x * cr - y1 * sr, hip[1] + x * sr + y1 * cr, hip[2] + z1];
 }
 
-function RiderBody({ rider }: { rider: RiderPose }) {
+export function RiderBody({ rider }: { rider: RiderPose }) {
   const hip: [number, number, number] = [
     rider.hip[0] + rider.throwOffset[0],
     0.78 + rider.hip[1] + rider.throwOffset[1],
