@@ -31,17 +31,34 @@ function canUseStorage() {
   return typeof window !== "undefined" && typeof window.localStorage !== "undefined";
 }
 
-export function loadSavedTakes(): SavedTake[] {
-  if (!canUseStorage()) return [];
+const NO_TAKES: SavedTake[] = [];
+let cachedRaw: string | null = null;
+let cachedTakes: SavedTake[] = NO_TAKES;
+
+function parseTakes(raw: string | null): SavedTake[] {
+  if (!raw) return NO_TAKES;
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return [];
     const parsed = JSON.parse(raw) as SavedTake[];
-    if (!Array.isArray(parsed)) return [];
+    if (!Array.isArray(parsed)) return NO_TAKES;
     return parsed.filter((take) => take && Array.isArray(take.frames) && take.frames.length > 0);
   } catch {
-    return [];
+    return NO_TAKES;
   }
+}
+
+/** useSyncExternalStore snapshot: same array until storage changes, or React loops forever. */
+export function loadSavedTakes(): SavedTake[] {
+  if (!canUseStorage()) return NO_TAKES;
+  const raw = window.localStorage.getItem(STORAGE_KEY);
+  if (raw !== cachedRaw) {
+    cachedRaw = raw;
+    cachedTakes = parseTakes(raw);
+  }
+  return cachedTakes;
+}
+
+export function serverTakes(): SavedTake[] {
+  return NO_TAKES;
 }
 
 export function persistSavedTakes(takes: SavedTake[]) {

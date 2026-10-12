@@ -49,6 +49,7 @@ import {
   loadSavedTakes,
   persistSavedTakes,
   saveTakeFromFrames,
+  serverTakes,
   subscribeTakes,
   type SavedTake,
 } from "@/lib/mxb/takes";
@@ -226,7 +227,7 @@ export function MxForceStudio() {
   const [rightOpen, setRightOpen] = useState(false);
   const [widget, setWidget] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
-  const takes = useSyncExternalStore(subscribeTakes, loadSavedTakes, () => [] as SavedTake[]);
+  const takes = useSyncExternalStore(subscribeTakes, loadSavedTakes, serverTakes);
   const [bindings, setBindings] = useState<ControlBinding[]>(DEFAULT_XINPUT_BINDINGS);
   const [controlsNote, setControlsNote] = useState("Loading controller binds…");
   const [padState, setPadState] = useState<RiderControlState>(EMPTY_RIDER_CONTROLS);
