@@ -1,6 +1,6 @@
 import type { BikeEvent } from "./types";
 
-/** YZ250F-class 250F chassis. Wet bike ~105 kg; rider assumed 75 kg. */
+/** Garage defaults: MX2-class mass/geometry. Visual bike is the Sketchfab 450 EXC. */
 export const DEFAULT_MASS_KG = 180;
 export const DEFAULT_WHEELBASE_M = 1.476;
 export const DEFAULT_CG_HEIGHT_M = 0.56;
@@ -13,8 +13,8 @@ export const REAR_R = 0.32;
 
 export const DEFAULT_EVENT: BikeEvent = {
   riderName: "You",
-  bikeId: "250f",
-  bikeName: "250 4-stroke",
+  bikeId: "450exc",
+  bikeName: "450 EXC",
   gears: 5,
   maxRpm: 14000,
   limiter: 14400,

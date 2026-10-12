@@ -2,10 +2,10 @@
 
 import { useLayoutEffect, useRef } from "react";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
-import { ContactShadows, Environment, Grid, OrbitControls, PerspectiveCamera } from "@react-three/drei";
+import { Grid, OrbitControls, PerspectiveCamera } from "@react-three/drei";
 import type { OrbitControls as OrbitControlsImpl } from "three-stdlib";
 import * as THREE from "three";
-import { MotocrossBike } from "@/components/visualizer/motocross-bike";
+import { ExcBike } from "@/components/visualizer/exc-bike";
 import { ForceArrows } from "@/components/visualizer/force-arrows";
 import { MotionRig } from "@/components/visualizer/motion-rig";
 import type { RigPose } from "@/lib/mxb/motion";
@@ -15,8 +15,8 @@ import type { ForceId, ForceModel, Telemetry } from "@/lib/mxb/types";
 const DEG = Math.PI / 180;
 const ORBIT_FOV = 38;
 const POV_FOV = 68;
-const HOME_POS: [number, number, number] = [2.35, 1.2, 2.65];
-const HOME_TARGET: [number, number, number] = [0, 0.62, 0];
+const HOME_POS: [number, number, number] = [2.8, 1.35, 3.1];
+const HOME_TARGET: [number, number, number] = [0, 0.55, 0];
 
 export type CameraMode = "orbit" | "pov";
 
@@ -148,19 +148,14 @@ export function BikeCanvas({
   engaged: boolean;
 }) {
   return (
-    <Canvas shadows dpr={[1, 2]} gl={{ antialias: true }}>
+    <Canvas dpr={[1, 1.5]} gl={{ antialias: true }}>
       <color attach="background" args={["#120e0b"]} />
       <fog attach="fog" args={["#120e0b", 6, 16]} />
       <RigCamera mode={cameraMode} />
-      <ambientLight intensity={0.35} />
-      <directionalLight
-        position={[4, 8, 3]}
-        intensity={1.6}
-        castShadow
-        shadow-mapSize={[1024, 1024]}
-      />
-      <spotLight position={[-3, 5, 2]} intensity={0.8} angle={0.6} penumbra={0.5} color="#fdba74" />
-      <Environment preset="warehouse" environmentIntensity={0.35} />
+      <ambientLight intensity={0.5} />
+      <hemisphereLight args={["#f5ebe0", "#2a2118", 0.4]} />
+      <directionalLight position={[4, 8, 3]} intensity={1.7} />
+      <spotLight position={[-3, 5, 2]} intensity={0.9} angle={0.6} penumbra={0.5} color="#fdba74" />
 
       <group position={[0, 0, 0]}>
         <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.4, 0]} receiveShadow>
@@ -180,7 +175,7 @@ export function BikeCanvas({
           position={[0, -0.398, 0]}
         />
         <MotionRig pose={pose}>
-          <MotocrossBike telemetry={telemetry} rider={rider} engaged={engaged} />
+          <ExcBike telemetry={telemetry} rider={rider} engaged={engaged} />
           <ForceArrows
             forces={model.forces}
             massKg={model.massKg}
@@ -189,7 +184,6 @@ export function BikeCanvas({
             roll={pose.roll * DEG}
           />
         </MotionRig>
-        <ContactShadows opacity={0.4} scale={8} blur={2.2} far={2.2} position={[0, -0.397, 0]} />
       </group>
     </Canvas>
   );

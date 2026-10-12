@@ -83,13 +83,14 @@ Optional fallback if you would rather use the stock `proxy64.dlo` shared memory 
 npm run bridge:proxy
 ```
 
-## Bike inspector (Sketchfab)
+## Bike model (Sketchfab)
 
-[http://127.0.0.1:43187/inspect](http://127.0.0.1:43187/inspect) shows a [KTM 450 EXC](https://sketchfab.com/3d-models/ktm-450-exc-d4a99a39c0ff48378ba47af8f8b74dea) from Sketchfab by Motocross 3D (@mx-3d), licensed [CC BY](https://creativecommons.org/licenses/by/4.0/). Credit lives in the inspector sidebar and in `public/models/ATTRIBUTION.md`.
+The garage and [http://127.0.0.1:43187/inspect](http://127.0.0.1:43187/inspect) use a [KTM 450 EXC](https://sketchfab.com/3d-models/ktm-450-exc-d4a99a39c0ff48378ba47af8f8b74dea) from Sketchfab by Motocross 3D (@mx-3d), licensed [CC BY](https://creativecommons.org/licenses/by/4.0/). Credit lives in the inspector sidebar and in `public/models/ATTRIBUTION.md`.
 
-Drag the explode slider (or press **E**), click any material group to inspect it, hide or solo assemblies, and ghost everything except the selected part. The GLB is one mesh per material (tires, seat, tank, plastics, and so on); explode offsets are generated from each group’s center.
+- **Force Studio** mounts the bike on the six-joint rig with the rider and force arrows. Suspension telemetry squashes the whole chassis (this GLB has no separate fork/swingarm).
+- **Inspect** can explode the bike, click material groups, and hide assemblies. The GLB is one mesh per material; explode offsets are generated from each group’s center.
 
-Optional older procedural generator (not used by `/inspect` anymore): `blender/ktm_sx250.py` still builds a parts-named 250 SX if you want it.
+Optional older procedural generator: `blender/ktm_sx250.py` still builds a parts-named 250 SX if you want it.
 
 ## What this is not
 
