@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef } from "react";
 import { Canvas, useFrame, type ThreeEvent } from "@react-three/fiber";
-import { ContactShadows, Environment, Grid, OrbitControls, useGLTF } from "@react-three/drei";
+import { ContactShadows, Environment, Grid, Lightformer, OrbitControls, useGLTF } from "@react-three/drei";
 import type { OrbitControls as OrbitControlsImpl } from "three-stdlib";
 import * as THREE from "three";
 import {
@@ -129,7 +129,11 @@ export function InspectCanvas(props: Omit<ModelProps, "controls">) {
         <orthographicCamera attach="shadow-camera" args={[-2.5, 2.5, 2.5, -2.5, 0.5, 16]} />
       </directionalLight>
       <spotLight position={[-3, 4, -2]} intensity={0.9} angle={0.7} penumbra={0.6} color="#fdba74" />
-      <Environment preset="warehouse" environmentIntensity={0.45} />
+      <Environment resolution={64} environmentIntensity={0.6}>
+        <Lightformer form="rect" intensity={3} position={[0, 4, 0]} rotation-x={Math.PI / 2} scale={[6, 6, 1]} />
+        <Lightformer form="rect" intensity={1.5} position={[4, 1.5, 2]} rotation-y={-Math.PI / 3} scale={[4, 2, 1]} />
+        <Lightformer form="rect" intensity={1.2} color="#fdba74" position={[-4, 1.5, -2]} rotation-y={Math.PI / 3} scale={[4, 2, 1]} />
+      </Environment>
       <SxModel {...props} controls={controls} />
       <Grid
         args={[12, 12]}
