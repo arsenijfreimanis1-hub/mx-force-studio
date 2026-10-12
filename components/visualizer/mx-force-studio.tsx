@@ -1,8 +1,10 @@
 "use client";
 
 import dynamic from "next/dynamic";
+import Link from "next/link";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
+  Boxes,
   Circle,
   Gauge,
   Maximize2,
@@ -47,6 +49,7 @@ import {
   loadSavedTakes,
   persistSavedTakes,
   saveTakeFromFrames,
+  serverTakes,
   subscribeTakes,
   type SavedTake,
 } from "@/lib/mxb/takes";
@@ -224,7 +227,7 @@ export function MxForceStudio() {
   const [rightOpen, setRightOpen] = useState(false);
   const [widget, setWidget] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
-  const takes = useSyncExternalStore(subscribeTakes, loadSavedTakes, () => [] as SavedTake[]);
+  const takes = useSyncExternalStore(subscribeTakes, loadSavedTakes, serverTakes);
   const [bindings, setBindings] = useState<ControlBinding[]>(DEFAULT_XINPUT_BINDINGS);
   const [controlsNote, setControlsNote] = useState("Loading controller binds…");
   const [padState, setPadState] = useState<RiderControlState>(EMPTY_RIDER_CONTROLS);
@@ -569,6 +572,10 @@ export function MxForceStudio() {
             {usingLive ? <Radio className="size-3" /> : <Unplug className="size-3" />}
             {usingLive ? "Live" : liveOk ? "Ready" : "Demo"}
           </Badge>
+          <Button size="sm" variant="ghost" title="Inspect the 250 SX model" render={<Link href="/inspect" />} nativeButton={false}>
+            <Boxes />
+            Inspect
+          </Button>
           <Button size="sm" variant="ghost" onClick={() => setLeftOpen((v) => !v)} title="Left panel">
             <PanelLeft />
           </Button>

@@ -83,6 +83,19 @@ Optional fallback if you would rather use the stock `proxy64.dlo` shared memory 
 npm run bridge:proxy
 ```
 
+## 250 SX model (Blender)
+
+[http://127.0.0.1:43187/inspect](http://127.0.0.1:43187/inspect) shows a 1:1 KTM 250 SX (2023) without graphics. Drag the explode slider (or press **E**), click any part to see what it is, hide or solo assemblies, and ghost everything except the selected part.
+
+The model comes from `blender/ktm_sx250.py`. It builds every part in meters from the published numbers (1493 mm wheelbase, 26.1° rake, 22 mm clamp offset, 116 mm trail, 958 mm seat height, 359 mm ground clearance, 21"/19" wheels) and writes both `blender/ktm_sx250.blend` and `public/models/ktm-sx-250.glb`. Each run prints a check of the built model against those numbers.
+
+```bash
+blender -b -P blender/ktm_sx250.py                    # rebuild .blend + .glb
+blender -b -P blender/ktm_sx250.py -- --render out/   # also render preview PNGs
+```
+
+In Blender, select the `KTM_250_SX_2023` empty and scrub its `explode` property (0 to 1) to pull the bike apart. Edit the script rather than the `.blend`, or the next run overwrites your changes.
+
 ## What this is not
 
 It does not replace the in-game camera. Tire force magnitudes are reconstructed from public plugin fields (G, wheel speed, shock length, throttle/brake). MX Bikes does not export raw contact-patch Newtons.

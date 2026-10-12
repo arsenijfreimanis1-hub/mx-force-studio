@@ -1,1 +1,3 @@
 SELECT/*.cmd text eol=crlf
+*.blend binary
+*.glb binary
