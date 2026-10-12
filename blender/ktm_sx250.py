@@ -1233,7 +1233,7 @@ def build_wheel(prefix, label, axle_fu, outer_r, rim_r, tire_w, rim_w, hub_w, fr
     a = f"{label} wheel"
     c = V(0, *axle_fu)
     fwd_sign = 1 if front else -1
-    base = 0.95 * fwd_sign
+    base = 0.72 * fwd_sign
 
     knob_front = [
         [(-0.026, (0.016, 0.018, 0.013), 0.002), (0.0, (0.018, 0.016, 0.014), 0.0), (0.026, (0.016, 0.018, 0.013), 0.002)],

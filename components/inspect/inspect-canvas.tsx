@@ -115,9 +115,9 @@ export function InspectCanvas(props: Omit<ModelProps, "controls">) {
   const controls = useRef<OrbitControlsImpl>(null);
   return (
     <Canvas
-      shadows
+      shadows="percentage"
       dpr={[1, 2]}
-      camera={{ position: [2.7, 1.45, 2.9], fov: 36, near: 0.05, far: 60 }}
+      camera={{ position: [3.1, 1.6, 3.3], fov: 36, near: 0.05, far: 60 }}
       gl={{ antialias: true }}
       onPointerMissed={() => props.onSelect(null)}
       style={{ cursor: props.hovered ? "pointer" : "grab" }}
