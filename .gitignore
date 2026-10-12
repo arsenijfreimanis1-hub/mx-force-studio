@@ -43,3 +43,6 @@ next-env.d.ts
 # session scratch
 /agent-tools
 
+
+# blender autosave
+*.blend1
