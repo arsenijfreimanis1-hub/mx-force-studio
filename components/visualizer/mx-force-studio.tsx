@@ -572,7 +572,7 @@ export function MxForceStudio() {
             {usingLive ? <Radio className="size-3" /> : <Unplug className="size-3" />}
             {usingLive ? "Live" : liveOk ? "Ready" : "Demo"}
           </Badge>
-          <Button size="sm" variant="ghost" title="Inspect the 250 SX model" render={<Link href="/inspect" />} nativeButton={false}>
+          <Button size="sm" variant="ghost" title="Inspect the 450 EXC model" render={<Link href="/inspect" />} nativeButton={false}>
             <Boxes />
             Inspect
           </Button>

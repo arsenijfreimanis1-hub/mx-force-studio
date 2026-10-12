@@ -10,7 +10,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
 import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
-import { ASSEMBLY_ORDER, BIKE_SPECS, type PartInfo } from "@/components/inspect/parts";
+import { ASSEMBLY_ORDER, BIKE_SPECS, MODEL_CREDIT, type PartInfo } from "@/components/inspect/parts";
 import type { FocusRequest } from "@/components/inspect/inspect-canvas";
 
 const InspectCanvas = dynamic(
@@ -18,7 +18,7 @@ const InspectCanvas = dynamic(
   {
     ssr: false,
     loading: () => (
-      <div className="flex h-full items-center justify-center text-sm text-muted-foreground">Loading the 250…</div>
+      <div className="flex h-full items-center justify-center text-sm text-muted-foreground">Loading the 450 EXC…</div>
     ),
   },
 );
@@ -113,8 +113,8 @@ export function BikeInspector() {
             Garage
           </Button>
           <div className="rounded-md border border-white/10 bg-black/55 px-2 py-1 backdrop-blur-sm">
-            <p className="text-[9px] tracking-wide text-white/55 uppercase">1:1 model</p>
-            <p className="font-mono text-xs text-white">250 SX · 2023</p>
+            <p className="text-[9px] tracking-wide text-white/55 uppercase">Sketchfab model</p>
+            <p className="font-mono text-xs text-white">450 EXC</p>
           </div>
         </div>
 
@@ -264,7 +264,7 @@ export function BikeInspector() {
             <Separator />
 
             <div className="grid gap-1.5">
-              <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">Locked dimensions</p>
+              <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">Model</p>
               <dl className="grid grid-cols-[1fr_auto] gap-x-3 gap-y-1 text-xs">
                 {BIKE_SPECS.map((spec) => (
                   <div key={spec.label} className="contents">
@@ -274,7 +274,19 @@ export function BikeInspector() {
                 ))}
               </dl>
               <p className="text-[11px] leading-4 text-muted-foreground">
-                {parts.length} parts. Built in Blender from published 2023 numbers; no KTM graphics.
+                {parts.length} selectable groups (one mesh per material). Explode offsets are generated from each
+                group&apos;s center.
+              </p>
+              <p className="text-[11px] leading-4 text-muted-foreground">
+                <a className="text-sky-400 underline-offset-2 hover:underline" href={MODEL_CREDIT.url} target="_blank" rel="noreferrer">
+                  {MODEL_CREDIT.title}
+                </a>
+                {" by "}
+                {MODEL_CREDIT.author}
+                {" · "}
+                <a className="text-sky-400 underline-offset-2 hover:underline" href={MODEL_CREDIT.licenseUrl} target="_blank" rel="noreferrer">
+                  {MODEL_CREDIT.license}
+                </a>
               </p>
             </div>
           </div>

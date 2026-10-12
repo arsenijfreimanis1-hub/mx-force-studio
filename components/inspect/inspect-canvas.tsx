@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef } from "react";
 import { Canvas, useFrame, type ThreeEvent } from "@react-three/fiber";
-import { ContactShadows, Environment, Grid, Lightformer, OrbitControls, useGLTF } from "@react-three/drei";
+import { Grid, OrbitControls, useGLTF } from "@react-three/drei";
 import type { OrbitControls as OrbitControlsImpl } from "three-stdlib";
 import * as THREE from "three";
 import {
@@ -15,7 +15,7 @@ import {
   type PartNode,
 } from "@/components/inspect/parts";
 
-const HOME_TARGET = new THREE.Vector3(0, 0.55, 0);
+const HOME_TARGET = new THREE.Vector3(0, 0.7, 0);
 
 export type FocusRequest = { id: string | null; nonce: number };
 
@@ -115,26 +115,23 @@ export function InspectCanvas(props: Omit<ModelProps, "controls">) {
   const controls = useRef<OrbitControlsImpl>(null);
   return (
     <Canvas
-      shadows="percentage"
-      dpr={[1, 2]}
-      camera={{ position: [3.1, 1.6, 3.3], fov: 36, near: 0.05, far: 60 }}
-      gl={{ antialias: true }}
+      dpr={[1, 1.5]}
+      camera={{ position: [2.8, 1.4, 3.4], fov: 36, near: 0.05, far: 60 }}
+      gl={{ antialias: true, powerPreference: "high-performance" }}
       onPointerMissed={() => props.onSelect(null)}
       style={{ cursor: props.hovered ? "pointer" : "grab" }}
     >
       <color attach="background" args={["#100d0b"]} />
       <fog attach="fog" args={["#100d0b", 7, 18]} />
-      <ambientLight intensity={0.35} />
-      <directionalLight position={[3, 6, 3]} intensity={1.7} castShadow shadow-mapSize={[2048, 2048]} shadow-bias={-0.0004}>
-        <orthographicCamera attach="shadow-camera" args={[-2.5, 2.5, 2.5, -2.5, 0.5, 16]} />
-      </directionalLight>
-      <spotLight position={[-3, 4, -2]} intensity={0.9} angle={0.7} penumbra={0.6} color="#fdba74" />
-      <Environment resolution={64} environmentIntensity={0.6}>
-        <Lightformer form="rect" intensity={3} position={[0, 4, 0]} rotation-x={Math.PI / 2} scale={[6, 6, 1]} />
-        <Lightformer form="rect" intensity={1.5} position={[4, 1.5, 2]} rotation-y={-Math.PI / 3} scale={[4, 2, 1]} />
-        <Lightformer form="rect" intensity={1.2} color="#fdba74" position={[-4, 1.5, -2]} rotation-y={Math.PI / 3} scale={[4, 2, 1]} />
-      </Environment>
+      <ambientLight intensity={0.55} />
+      <directionalLight position={[3, 6, 3]} intensity={1.8} />
+      <spotLight position={[-3, 4, -2]} intensity={1.1} angle={0.7} penumbra={0.6} color="#fdba74" />
+      <hemisphereLight args={["#f5ebe0", "#2a2118", 0.45]} />
       <SxModel {...props} controls={controls} />
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.002, 0]} receiveShadow>
+        <circleGeometry args={[1.1, 48]} />
+        <meshBasicMaterial color="#000000" transparent opacity={0.35} />
+      </mesh>
       <Grid
         args={[12, 12]}
         cellSize={0.1}
@@ -147,7 +144,6 @@ export function InspectCanvas(props: Omit<ModelProps, "controls">) {
         fadeStrength={1.5}
         position={[0, 0.001, 0]}
       />
-      <ContactShadows opacity={0.45} scale={6} blur={2.4} far={1.6} position={[0, 0.002, 0]} />
       <OrbitControls
         ref={controls}
         makeDefault
