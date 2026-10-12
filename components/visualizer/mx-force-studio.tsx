@@ -1,8 +1,10 @@
 "use client";
 
 import dynamic from "next/dynamic";
+import Link from "next/link";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
+  Boxes,
   Circle,
   Gauge,
   Maximize2,
@@ -569,6 +571,10 @@ export function MxForceStudio() {
             {usingLive ? <Radio className="size-3" /> : <Unplug className="size-3" />}
             {usingLive ? "Live" : liveOk ? "Ready" : "Demo"}
           </Badge>
+          <Button size="sm" variant="ghost" title="Inspect the 250 SX model" render={<Link href="/inspect" />} nativeButton={false}>
+            <Boxes />
+            Inspect
+          </Button>
           <Button size="sm" variant="ghost" onClick={() => setLeftOpen((v) => !v)} title="Left panel">
             <PanelLeft />
           </Button>
