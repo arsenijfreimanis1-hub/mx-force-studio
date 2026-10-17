@@ -7,6 +7,9 @@ import type { Telemetry } from "@/lib/mxb/types";
 import { RiderBody } from "@/components/visualizer/motocross-bike";
 import type { RiderPose } from "@/lib/mxb/rider";
 import { MODEL_URL } from "@/components/inspect/parts";
+import { DECK_TOP_Y } from "@/lib/mxb/bike";
+
+const WHEEL_MATERIALS = new Set(["Tyres", "Rims"]);
 
 function materialName(mesh: THREE.Mesh): string {
   const mat = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
@@ -14,8 +17,9 @@ function materialName(mesh: THREE.Mesh): string {
 }
 
 /**
- * Ground tires on y=0, center XZ, face +Z, undo kickstand lean.
- * Roll correction is a measured constant for this Sketchfab file.
+ * Center XZ, face +Z, undo kickstand lean, then seat the chassis underside on
+ * the narrow motion deck. Tires hang beside the plate — the deck is too narrow
+ * for wheel contact.
  */
 function prepareBike(source: THREE.Object3D): THREE.Object3D {
   const root = source.clone(true);
@@ -43,8 +47,21 @@ function prepareBike(source: THREE.Object3D): THREE.Object3D {
   root.updateMatrixWorld(true);
   const box = new THREE.Box3().setFromObject(root);
   const center = box.getCenter(new THREE.Vector3());
+  // Ground tire bottoms at y=0 first so the chassis offset is measured cleanly.
   root.position.set(-center.x, -box.min.y, -center.z);
   root.updateMatrixWorld(true);
+
+  let chassisMinY = Infinity;
+  for (const mesh of meshes) {
+    if (WHEEL_MATERIALS.has(materialName(mesh))) continue;
+    const part = new THREE.Box3().setFromObject(mesh);
+    if (part.min.y < chassisMinY) chassisMinY = part.min.y;
+  }
+  if (Number.isFinite(chassisMinY)) {
+    root.position.y -= chassisMinY - DECK_TOP_Y;
+    root.updateMatrixWorld(true);
+  }
+
   return root;
 }
 

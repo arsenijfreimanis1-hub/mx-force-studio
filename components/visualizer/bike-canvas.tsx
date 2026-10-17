@@ -138,6 +138,7 @@ export function BikeCanvas({
   pose,
   rider,
   engaged,
+  reveal = false,
 }: {
   telemetry: Telemetry;
   model: ForceModel;
@@ -146,7 +147,10 @@ export function BikeCanvas({
   pose: RigPose;
   rider: RiderPose;
   engaged: boolean;
+  /** Hide the motion rig + garage pad; leave only the bike and forces. */
+  reveal?: boolean;
 }) {
+  const showPad = !reveal;
   return (
     <Canvas dpr={[1, 1.5]} gl={{ antialias: true }}>
       <color attach="background" args={["#120e0b"]} />
@@ -158,7 +162,7 @@ export function BikeCanvas({
       <spotLight position={[-3, 5, 2]} intensity={0.9} angle={0.6} penumbra={0.5} color="#fdba74" />
 
       <group position={[0, 0, 0]}>
-        <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.4, 0]} receiveShadow>
+        <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.4, 0]} receiveShadow visible={showPad}>
           <circleGeometry args={[6, 48]} />
           <meshStandardMaterial color="#292018" roughness={0.95} />
         </mesh>
@@ -173,8 +177,9 @@ export function BikeCanvas({
           fadeDistance={10}
           fadeStrength={1.4}
           position={[0, -0.398, 0]}
+          visible={showPad}
         />
-        <MotionRig pose={pose}>
+        <MotionRig pose={pose} structureVisible={showPad}>
           <ExcBike telemetry={telemetry} rider={rider} engaged={engaged} />
           <ForceArrows
             forces={model.forces}

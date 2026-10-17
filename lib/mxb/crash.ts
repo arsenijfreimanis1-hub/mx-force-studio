@@ -5,9 +5,10 @@ import type { Telemetry, Vec3 } from "./types";
  *
  * The game's crashed flag is true once the rider is already off the bike, which
  * is late for a rig that can still be leaned over. Attitude and rate limits
- * apply only with a tire on the ground, so a whip in the air is not a crash.
- * One bad sample does not trip; the game flag, a broken packet, and a respawn
- * teleport do.
+ * apply only with both tires planted, so a whip in the air is not a crash, and
+ * a steep jump face or scrub lean while still rolling is not either. One bad
+ * sample does not trip; the game flag, a broken packet, and a respawn teleport
+ * do.
  */
 export type CrashPhase = "riding" | "homing" | "holding";
 
@@ -33,18 +34,22 @@ export type CrashMemory = {
   prevAir: boolean;
 };
 
-const TIP_ROLL_DEG = 72;
-const LOOP_PITCH_DEG = 58;
-const ENDO_PITCH_DEG = -44;
-const ROLL_RATE_DPS = 340;
-const PITCH_RATE_DPS = 280;
+/** Tip / loop / endo only past these — jump faces and scrub lean stay under. */
+const TIP_ROLL_DEG = 85;
+const LOOP_PITCH_DEG = 80;
+const ENDO_PITCH_DEG = -55;
+const ROLL_RATE_DPS = 420;
+const PITCH_RATE_DPS = 360;
 const LAND_G = 6.5;
 const LAND_ROLL_DEG = 50;
 const LAND_PITCH_DEG = 40;
-const CONFIRM_S = 0.06;
+/** Attitude trips need a longer hold than one MX face sample. */
+const CONFIRM_S = 0.18;
 const MIN_CRASH_S = 0.85;
 const RECOVER_S = 0.5;
 const TELEPORT_M = 20;
+/** Below this, tip/rate trips still apply (near-stop tip-over). */
+const TIP_SPEED_MS = 4;
 
 export function createCrashMemory(): CrashMemory {
   return {
@@ -82,6 +87,11 @@ function finiteTelemetry(t: Telemetry) {
 
 function onGround(t: Telemetry) {
   return t.wheelMaterial[0] > 0 || t.wheelMaterial[1] > 0;
+}
+
+/** Both tires planted — jump lips / single-wheel scrub kisses do not count. */
+function bothWheelsDown(t: Telemetry) {
+  return t.wheelMaterial[0] > 0 && t.wheelMaterial[1] > 0;
 }
 
 function throwFrom(t: Telemetry): Vec3 {
@@ -122,15 +132,18 @@ export function stepCrash(mem: CrashMemory, t: Telemetry, dt: number): void {
   }
 
   const sustained: string[] = [];
-  const grounded = onGround(t);
-  if (grounded && Math.abs(t.roll) > TIP_ROLL_DEG) sustained.push("tipped over");
-  if (grounded && t.pitch > LOOP_PITCH_DEG) sustained.push("looped out");
-  if (grounded && t.pitch < ENDO_PITCH_DEG) sustained.push("endo");
-  if (grounded && Math.abs(t.rollRate) > ROLL_RATE_DPS) sustained.push("violent roll");
-  if (grounded && Math.abs(t.pitchRate) > PITCH_RATE_DPS) sustained.push("violent pitch");
+  const planted = bothWheelsDown(t);
+  const slow = t.speedMs < TIP_SPEED_MS;
+  // Attitude / rate trips need both tires and (for tip/rate) low speed, so a
+  // steep jump face or a scrub at race pace does not home the deck.
+  if (planted && slow && Math.abs(t.roll) > TIP_ROLL_DEG) sustained.push("tipped over");
+  if (planted && t.pitch > LOOP_PITCH_DEG) sustained.push("looped out");
+  if (planted && t.pitch < ENDO_PITCH_DEG) sustained.push("endo");
+  if (planted && slow && Math.abs(t.rollRate) > ROLL_RATE_DPS) sustained.push("violent roll");
+  if (planted && slow && Math.abs(t.pitchRate) > PITCH_RATE_DPS) sustained.push("violent pitch");
   if (
     mem.prevAir &&
-    grounded &&
+    onGround(t) &&
     t.accelG.y > LAND_G &&
     (Math.abs(t.roll) > LAND_ROLL_DEG || Math.abs(t.pitch) > LAND_PITCH_DEG)
   ) {
@@ -192,7 +205,7 @@ export function stepCrash(mem: CrashMemory, t: Telemetry, dt: number): void {
   }
 
   mem.prevPos = { x: t.position.x, y: t.position.y, z: t.position.z };
-  mem.prevAir = !grounded;
+  mem.prevAir = !onGround(t);
 }
 
 export function markRigHome(mem: CrashMemory) {
