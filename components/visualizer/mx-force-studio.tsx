@@ -222,6 +222,7 @@ export function MxForceStudio() {
   const [livePacket, setLivePacket] = useState<LivePacket | null>(null);
   const [liveOk, setLiveOk] = useState(false);
   const [cameraMode, setCameraMode] = useState<"orbit" | "pov">("orbit");
+  const [reveal, setReveal] = useState(false);
   const [snapshot, setSnapshot] = useState<Snapshot>(restingSnapshot);
   const [leftOpen, setLeftOpen] = useState(false);
   const [rightOpen, setRightOpen] = useState(false);
@@ -609,6 +610,7 @@ export function MxForceStudio() {
             pose={pose}
             rider={rider}
             engaged={crash.phase === "riding"}
+            reveal={reveal}
           />
 
           <div className="pointer-events-none absolute top-3 left-3 z-10 flex w-[min(92vw,18rem)] flex-col gap-2">
@@ -692,6 +694,9 @@ export function MxForceStudio() {
               <HudChip label="Lean" value={`${telemetry.roll.toFixed(0)}°`} />
               {pcgi > 0.35 && crash.phase === "riding" ? <HudChip label="PCGI" value="Limit" warn /> : null}
               {crash.crashed ? <HudChip label="Rig" value={crash.phase} warn /> : null}
+              {crash.crashed && crash.reasons[0] ? (
+                <HudChip label="Why" value={crash.reasons[0]} warn />
+              ) : null}
             </div>
           </div>
 
@@ -710,6 +715,14 @@ export function MxForceStudio() {
                 onClick={() => setCameraMode("orbit")}
               >
                 Orbit
+              </Button>
+              <Button
+                size="sm"
+                variant={reveal ? "default" : "secondary"}
+                onClick={() => setReveal((v) => !v)}
+                title="Hide the motion rig and garage pad"
+              >
+                Reveal
               </Button>
             </div>
             <HudChip label="G" value={`${formatG(telemetry.accelG.z)} / ${formatG(telemetry.accelG.x)}`} />
@@ -953,6 +966,9 @@ export function MxForceStudio() {
                           ? "At base"
                           : "Tracking"}
                 </p>
+                {crash.reasons.length ? (
+                  <p className="text-[11px] text-amber-200/90">{crash.reasons.join(" · ")}</p>
+                ) : null}
                 <div className="grid gap-2">
                   {ACTUATOR_META.map((actuator) => (
                     <ActuatorBar
