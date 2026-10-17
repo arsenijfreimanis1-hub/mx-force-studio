@@ -323,8 +323,13 @@ try {
   $branch = (Invoke-Git rev-parse --abbrev-ref HEAD).Text
 
   if ($head -eq $remoteHash) {
-    Write-StatusDone 'Force Studio is already up to date.'
-    Show-Notice "Force Studio is already up to date.`r`n`r`nBranch: $branch`r`nUpdate from: $upstreamName`r`n`r`nNo files will be changed."
+    $revFile = Join-Path $AppRoot 'windows\app-revision.txt'
+    $rev = 'unknown'
+    if (Test-Path -LiteralPath $revFile) {
+      $rev = (Get-Content -LiteralPath $revFile -Raw).Trim()
+    }
+    Write-StatusDone "Force Studio is already up to date ($rev)."
+    Show-Notice "Force Studio is already up to date.`r`n`r`nBuild stamp: $rev`r`nBranch: $branch`r`nUpdate from: $upstreamName`r`n`r`nNo files will be changed."
     exit 0
   }
 
@@ -493,15 +498,35 @@ try {
   Write-Status 100 'Update downloaded.'
   Write-StatusDone 'Latest update downloaded. Force Studio was not started.'
 
+  $revFile = Join-Path $AppRoot 'windows\app-revision.txt'
+  $rev = 'unknown'
+  if (Test-Path -LiteralPath $revFile) {
+    $rev = (Get-Content -LiteralPath $revFile -Raw).Trim()
+  }
+  # Force the next starter run to rebuild against this stamp.
+  $builtRev = Join-Path $AppRoot '.next\app-revision.txt'
+  if (Test-Path -LiteralPath $builtRev) {
+    Remove-Item -LiteralPath $builtRev -Force -ErrorAction SilentlyContinue
+  }
+
+  Write-Host ''
+  Write-Host '================================================================'
+  Write-Host ("  UPDATE READY    {0}" -f $rev)
+  Write-Host '================================================================'
+  Write-Host '  Latest update downloaded. Double-click starter.cmd to rebuild and run.'
+  Write-Host '================================================================'
+
   $doneLines = New-Object System.Collections.Generic.List[string]
   foreach ($line in $allLines) { $doneLines.Add($line) }
   if ($installed) {
     $doneLines.Add('')
     $doneLines.Add('node_modules was reinstalled to match the package folders listed above.')
   }
-  $doneIntro = "Latest update downloaded. These files changed:`r`nBranch: $branch    Update from: $upstreamName`r`nForce Studio was not started."
+  $doneLines.Add('')
+  $doneLines.Add("Build stamp: $rev")
+  $doneIntro = "UPDATE READY    $rev`r`nLatest update downloaded. These files changed:`r`nBranch: $branch    Update from: $upstreamName`r`nDouble-click SELECT\starter.cmd to rebuild and start Force Studio."
   if ($installError) {
-    $doneIntro = "Latest update downloaded with a package error.`r`n$installError`r`n`r`nThese files changed:`r`nBranch: $branch    Update from: $upstreamName"
+    $doneIntro = "UPDATE READY    $rev`r`nLatest update downloaded with a package error.`r`n$installError`r`n`r`nThese files changed:`r`nBranch: $branch    Update from: $upstreamName"
   }
   [void](Show-FileDialog -Title 'Force Studio updater' -Intro $doneIntro -Lines $doneLines.ToArray() -AcceptText 'OK')
   if ($installError) { exit 1 }

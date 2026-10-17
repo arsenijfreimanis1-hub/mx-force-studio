@@ -29,9 +29,10 @@ updater.cmd
   changes nothing. Enter does not press Update or Update anyway.
   If you already edited a file the update would replace, the popup names those
   files and changes nothing.
-  When the update finishes, the same popup style shows the latest update that was
-  downloaded and the files that changed. The updater does not start Force Studio.
-  The black window stays open until you press a key.
+  When the update finishes, the same popup style shows UPDATE READY with the
+  build stamp from windows\app-revision.txt and the files that changed. The
+  updater does not start Force Studio. Run starter.cmd next so it rebuilds for
+  that stamp. The black window stays open until you press a key.
 
 plugins.cmd
   Opens the MX Bikes plugins folder where mxb_force_studio.dlo belongs.

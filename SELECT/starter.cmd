@@ -35,25 +35,36 @@ if not exist "node_modules\" (
   if errorlevel 1 goto :install_fail
 )
 
+set "APP_REV=unknown"
+if exist "windows\app-revision.txt" (
+  set /p APP_REV=<windows\app-revision.txt
+)
+set "BUILT_REV="
+if exist ".next\app-revision.txt" (
+  set /p BUILT_REV=<.next\app-revision.txt
+)
+
+set "NEED_BUILD=0"
+if not exist ".next\BUILD_ID" set "NEED_BUILD=1"
+if /I not "%APP_REV%"=="%BUILT_REV%" set "NEED_BUILD=1"
+
+if "%NEED_BUILD%"=="1" (
+  call :status 45 "Building Force Studio %APP_REV%..."
+  echo.
+  echo Build stamp: %APP_REV%
+  if exist ".next\" rmdir /S /Q ".next" >nul 2>nul
+  call npm run build
+  if errorlevel 1 goto :build_fail
+  if not exist ".next\" mkdir ".next" >nul
+  >".next\app-revision.txt" echo %APP_REV%
+)
+
 set "RUNMODE=dev"
 if exist ".next\BUILD_ID" (
   set "RUNMODE=start"
 )
 if exist ".next\standalone\server.js" (
   set "RUNMODE=standalone"
-)
-
-if "%RUNMODE%"=="dev" if not exist ".next\BUILD_ID" (
-  call :status 45 "Building a local copy for offline use..."
-  echo.
-  call npm run build
-  if not errorlevel 1 (
-    if exist ".next\standalone\server.js" (
-      set "RUNMODE=standalone"
-    ) else if exist ".next\BUILD_ID" (
-      set "RUNMODE=start"
-    )
-  )
 )
 
 call :status 80 "Starting Force Studio..."
@@ -104,6 +115,11 @@ goto :eof
 
 :install_fail
 call :popup "Package install failed." "npm install failed, so Force Studio did not start. This window has the error above the popup." Error
+pause
+goto :eof
+
+:build_fail
+call :popup "Build failed." "npm run build failed, so Force Studio did not start. This window has the error above the popup." Error
 pause
 goto :eof
 

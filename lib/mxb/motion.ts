@@ -132,11 +132,10 @@ function onGround(t: Telemetry) {
 }
 
 /**
- * Pre-crash ground impact. A fall, a hard vertical hit, a violent pitch or
- * roll rate, or a sharp vertical jerk closes the actuator rates before the
- * bars can snap a wrist. It engages on the sample that crosses the line and
- * releases slowly, so one frame cannot punch through. Crash homing does not
- * use this scale.
+ * Pre-crash ground impact. A fall, a hard vertical hit, or a sharp vertical
+ * jerk closes the *linear* actuator rates before the bars can snap a wrist.
+ * Pitch and roll always follow the chassis at full rate while airborne so
+ * whips and scrubs stay inside ROM instead of lagging toward home.
  */
 function updatePcgi(mem: RigMemory, t: Telemetry, dt: number) {
   const airborne = !onGround(t);
@@ -157,8 +156,11 @@ function updatePcgi(mem: RigMemory, t: Telemetry, dt: number) {
   if (mem.fallArmed && t.accelG.y > 2.2) {
     threat = Math.max(threat, clamp((t.accelG.y - 2.2) / 3.5, 0, 1));
   }
-  threat = Math.max(threat, clamp((Math.abs(t.pitchRate) - 80) / 140, 0, 1));
-  threat = Math.max(threat, clamp((Math.abs(t.rollRate) - 90) / 180, 0, 1));
+  // Rate spikes only count on the ground — air whips must stay responsive.
+  if (!airborne) {
+    threat = Math.max(threat, clamp((Math.abs(t.pitchRate) - 80) / 140, 0, 1));
+    threat = Math.max(threat, clamp((Math.abs(t.rollRate) - 90) / 180, 0, 1));
+  }
   // Rising vertical G is the impact. Unloading into the air is not.
   if (jerk > 18) {
     threat = Math.max(threat, clamp((jerk - 18) / 30, 0, 1));
@@ -264,12 +266,16 @@ export function stepRig(mem: RigMemory, t: Telemetry, dt: number, home: boolean)
   if (!home && mem.wasHome) seedFilters(mem, t);
   mem.wasHome = home;
 
+  const airborne = !onGround(t);
   const pcgi = updatePcgi(mem, t, step);
   const target = home ? basePose() : commands(mem, t, step);
-  // Full PCGI leaves about 30% of the riding rate: pitch ~21°/s, roll ~27°/s, heave ~0.2 m/s.
-  const scale = home ? HOME_RATE : 1 - 0.7 * pcgi;
+  // Full PCGI leaves about 30% of the linear rate. Pitch/roll keep full RATE
+  // in the air so the deck matches the bike within ROM.
+  const linearScale = home ? HOME_RATE : 1 - 0.7 * pcgi;
   const next = basePose();
   (Object.keys(target) as ActuatorId[]).forEach((id) => {
+    const attitude = id === "pitch" || id === "roll";
+    const scale = home ? HOME_RATE : attitude && airborne ? 1 : linearScale;
     next[id] = slew(mem.pose[id], target[id], RATE[id] * scale, step);
   });
   mem.pose = next;
