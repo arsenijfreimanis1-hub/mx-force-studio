@@ -60,23 +60,23 @@ test("a whip in the air is not a crash, and roll stops at the joint limit", () =
   assert.ok(Math.abs(view.pose.roll - ACTUATOR_LIMIT.roll) < 1);
 });
 
-test("a tip-over on the ground homes every actuator", () => {
+test("ground attitude alone does not home the rig", () => {
   const view = run(
     restTelemetry({
       roll: 88,
-      rollRate: 40,
+      pitch: 70,
+      rollRate: 200,
+      pitchRate: 200,
       accelG: { x: -0.4, y: 1.1, z: 0 },
       speedMs: 2,
       wheelSpeed: [2, 2],
+      wheelMaterial: [3, 3],
     }),
     1.2,
   );
-  assert.equal(view.crash.crashed, true);
-  assert.equal(view.crash.phase, "holding");
-  assert.ok(view.crash.reasons.includes("tipped over"));
-  for (const value of Object.values(view.pose)) {
-    assert.ok(Math.abs(value) < 0.5, `actuator ${value}`);
-  }
+  assert.equal(view.crash.crashed, false);
+  assert.equal(view.crash.phase, "riding");
+  assert.ok(Math.abs(view.pose.roll - ACTUATOR_LIMIT.roll) < 1.5, `roll ${view.pose.roll}`);
 });
 
 test("a steep jump face while rolling does not home the rig", () => {
@@ -121,6 +121,26 @@ test("a scrub lean at speed does not home the rig", () => {
   assert.ok(Math.abs(view.pose.roll - ACTUATOR_LIMIT.roll) < 1.5, `roll ${view.pose.roll}`);
 });
 
+test("an air whip reaches the roll ROM without PCGI starving it", () => {
+  const sim = createSim();
+  const air = restTelemetry({
+    roll: 88,
+    rollRate: 400,
+    pitch: 25,
+    pitchRate: 200,
+    accelG: { x: 0.1, y: 0.05, z: 0.02 },
+    velocity: { x: 0, y: -3, z: 16 },
+    wheelMaterial: [0, 0],
+    speedMs: 18,
+    wheelSpeed: [16, 16],
+  });
+  let view = stepSim(sim, air, 0.02);
+  for (let i = 0; i < 25; i++) view = stepSim(sim, air, 0.02);
+  assert.equal(view.crash.crashed, false);
+  assert.ok(Math.abs(view.pose.roll - ACTUATOR_LIMIT.roll) < 1, `roll ${view.pose.roll}`);
+  assert.ok(view.pcgi < 0.95 || Math.abs(view.pose.roll) > 28, `pcgi ${view.pcgi}`);
+});
+
 test("the game crashed flag homes the rig even if the bike still looks upright", () => {
   const view = run(restTelemetry({ crashed: true, speedMs: 6, wheelSpeed: [6, 6] }), 1);
   assert.equal(view.crash.phase, "holding");
@@ -131,9 +151,16 @@ test("the game crashed flag homes the rig even if the bike still looks upright",
 
 test("after the bike is upright again the rig leaves base and tracks", () => {
   const sim = createSim();
-  const crashed = restTelemetry({ roll: 88, speedMs: 2, wheelSpeed: [2, 2] });
+  const crashed = restTelemetry({ crashed: true, speedMs: 2, wheelSpeed: [2, 2] });
   for (let i = 0; i < 60; i++) stepSim(sim, crashed, 0.02);
-  const upright = restTelemetry({ roll: 12, speedMs: 8, wheelSpeed: [8, 8], gear: 2, throttle: 0.3 });
+  const upright = restTelemetry({
+    crashed: false,
+    roll: 12,
+    speedMs: 8,
+    wheelSpeed: [8, 8],
+    gear: 2,
+    throttle: 0.3,
+  });
   let view = stepSim(sim, upright, 0.02);
   for (let i = 0; i < 80; i++) view = stepSim(sim, upright, 0.02);
   assert.equal(view.crash.phase, "riding");
