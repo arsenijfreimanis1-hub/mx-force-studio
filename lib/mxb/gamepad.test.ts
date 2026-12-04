@@ -4,10 +4,12 @@ import {
   classifyPad,
   describePad,
   gamepadActive,
+  idlePadTrace,
   pickRiderGamepadFrom,
   readBodyStick,
   readPadTrace,
   rememberPadId,
+  samePadTrace,
   sandboxFromGamepad,
   scorePad,
   trigger,
@@ -178,4 +180,13 @@ test("a wheel is used only when no rider pad is connected", () => {
   assert.equal(pickRiderGamepadFrom([wheel], null)?.id, wheel.id);
   const xbox = fakePad({ id: "Xbox One Controller", mapping: "standard", index: 1 });
   assert.equal(pickRiderGamepadFrom([wheel, xbox], wheel.id)?.id, xbox.id);
+});
+
+test("samePadTrace skips unchanged gamepad snapshots and flags meaningful changes", () => {
+  const a = idlePadTrace();
+  const b = idlePadTrace();
+  assert.equal(samePadTrace(a, b), true);
+  assert.equal(samePadTrace(a, { ...b, throttle: 0.0001 }), true);
+  assert.equal(samePadTrace(a, { ...b, throttle: 0.05 }), false);
+  assert.equal(samePadTrace(a, { ...b, connected: true }), false);
 });

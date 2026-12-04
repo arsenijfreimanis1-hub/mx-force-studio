@@ -205,6 +205,7 @@ export const DEFAULT_HIDDEN_PARTS = ALL_PART_IDS.filter(
 /**
  * Whole-chassis squat from fork/shock length.
  * The GLB is a static-sag pose, so motion is the delta from rest.
+ * Pitch trim is capped so suspension compression never double-counts into a stoppie.
  */
 export function chassisSquat(frontLengthM: number, rearLengthM: number, engaged: boolean) {
   const restFront = 0.205;
@@ -214,8 +215,8 @@ export function chassisSquat(frontLengthM: number, rearLengthM: number, engaged:
   const suspRear = Number.isFinite(rearLengthM) ? rearLengthM : restRear;
   const forkTravel = Math.max(0, restFront - suspFront);
   const shockTravel = Math.max(0, restRear - suspRear);
-  const squat = (forkTravel * 0.35 + shockTravel * 0.4) * 0.55;
-  const pitch = (shockTravel - forkTravel) * 0.35;
+  const squat = Math.min(0.07, (forkTravel * 0.35 + shockTravel * 0.4) * 0.55);
+  const pitch = Math.max(-0.045, Math.min(0.045, (shockTravel - forkTravel) * 0.35));
   return { squat, pitch };
 }
 

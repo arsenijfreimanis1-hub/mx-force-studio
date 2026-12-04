@@ -207,6 +207,24 @@ export function padTraceActive(pad: PadTrace) {
   );
 }
 
+/** True when two pad snapshots are indistinguishable for HUD rendering. */
+export function samePadTrace(a: PadTrace, b: PadTrace, eps = 1e-3): boolean {
+  return (
+    a.connected === b.connected &&
+    Math.abs(a.throttle - b.throttle) < eps &&
+    Math.abs(a.frontBrake - b.frontBrake) < eps &&
+    Math.abs(a.rearBrake - b.rearBrake) < eps &&
+    Math.abs(a.clutch - b.clutch) < eps &&
+    Math.abs(a.lx - b.lx) < eps &&
+    Math.abs(a.ly - b.ly) < eps &&
+    Math.abs(a.rx - b.rx) < eps &&
+    Math.abs(a.ry - b.ry) < eps &&
+    Math.abs(a.sit - b.sit) < eps &&
+    Math.abs(a.lean - b.lean) < eps &&
+    Math.abs(a.stand - b.stand) < eps
+  );
+}
+
 export type PadKind = "xbox" | "standard" | "wheel" | "other";
 
 const LAST_PAD_KEY = "mxfs-last-pad-id";

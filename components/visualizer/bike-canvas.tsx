@@ -1,6 +1,6 @@
 "use client";
 
-import { useLayoutEffect, useRef } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { MutableRefObject } from "react";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import {
@@ -333,44 +333,129 @@ export function BikeCanvas({
   lightDim: number;
   lightTemp: number;
 }) {
+  const [contextLost, setContextLost] = useState(false);
+  const [canvasKey, setCanvasKey] = useState(0);
+  const recoveryCountRef = useRef(0);
+  const recoveryTimerRef = useRef<number | null>(null);
+  const cleanupRef = useRef<(() => void) | null>(null);
+  const MAX_AUTO_RECOVERY = 3;
+
+  useEffect(() => {
+    return () => {
+      if (recoveryTimerRef.current !== null) {
+        window.clearTimeout(recoveryTimerRef.current);
+        recoveryTimerRef.current = null;
+      }
+      cleanupRef.current?.();
+      cleanupRef.current = null;
+    };
+  }, []);
+
+  const handleCreated = useCallback(
+    ({ gl, invalidate }: { gl: THREE.WebGLRenderer; invalidate: () => void }) => {
+      cleanupRef.current?.();
+      const canvas = gl.domElement;
+
+      const onLost = (event: Event) => {
+        event.preventDefault();
+        setContextLost(true);
+        if (recoveryCountRef.current < MAX_AUTO_RECOVERY && recoveryTimerRef.current === null) {
+          recoveryCountRef.current += 1;
+          recoveryTimerRef.current = window.setTimeout(() => {
+            recoveryTimerRef.current = null;
+            setCanvasKey((k) => k + 1);
+          }, 1200);
+        }
+      };
+
+      const onRestored = () => {
+        if (recoveryTimerRef.current !== null) {
+          window.clearTimeout(recoveryTimerRef.current);
+          recoveryTimerRef.current = null;
+        }
+        recoveryCountRef.current = 0;
+        setContextLost(false);
+        invalidate();
+      };
+
+      canvas.addEventListener("webglcontextlost", onLost, false);
+      canvas.addEventListener("webglcontextrestored", onRestored, false);
+      cleanupRef.current = () => {
+        canvas.removeEventListener("webglcontextlost", onLost);
+        canvas.removeEventListener("webglcontextrestored", onRestored);
+      };
+
+      setContextLost(false);
+      invalidate();
+    },
+    [],
+  );
+
+  const handleManualReload = useCallback(() => {
+    if (recoveryTimerRef.current !== null) {
+      window.clearTimeout(recoveryTimerRef.current);
+      recoveryTimerRef.current = null;
+    }
+    recoveryCountRef.current = 0;
+    setContextLost(false);
+    setCanvasKey((k) => k + 1);
+  }, []);
+
   return (
-    <Canvas
-      shadows="percentage"
-      dpr={[1, 2]}
-      frameloop={driving || revealing ? "always" : "demand"}
-      gl={{ antialias: true, powerPreference: "high-performance" }}
-      onCreated={({ invalidate }) => invalidate()}
-    >
-      <StudioScene
-        pov={pov}
-        inspect={inspect}
-        telemetryRef={telemetryRef}
-        hideForces={hideForces}
-        poseRef={poseRef}
-        motionRef={motionRef}
-        travelRef={travelRef}
-        liveRef={liveRef}
-        connectRef={connectRef}
-        padActiveRef={padActiveRef}
-        sandboxRef={sandboxRef}
-        eventRef={eventRef}
-        forcesRef={forcesRef}
-        hiddenRef={hiddenRef}
-        driving={driving}
-        showPadLabels={showPadLabels}
-        harnessRef={harnessRef}
-        ridePhaseRef={ridePhaseRef}
-        hiddenParts={hiddenParts}
-        showRider={showRider}
-        onParts={onParts}
-        revealing={revealing}
-        revealStartRef={revealStartRef}
-        trimmed={trimmed}
-        onRevealDone={onRevealDone}
-        lightsOn={lightsOn}
-        lightDim={lightDim}
-        lightTemp={lightTemp}
-      />
-    </Canvas>
+    <div className="relative h-full w-full">
+      <Canvas
+        key={canvasKey}
+        shadows="percentage"
+        dpr={[1, 2]}
+        frameloop={driving || revealing ? "always" : "demand"}
+        gl={{ antialias: true, powerPreference: "high-performance" }}
+        onCreated={handleCreated}
+      >
+        <StudioScene
+          pov={pov}
+          inspect={inspect}
+          telemetryRef={telemetryRef}
+          hideForces={hideForces}
+          poseRef={poseRef}
+          motionRef={motionRef}
+          travelRef={travelRef}
+          liveRef={liveRef}
+          connectRef={connectRef}
+          padActiveRef={padActiveRef}
+          sandboxRef={sandboxRef}
+          eventRef={eventRef}
+          forcesRef={forcesRef}
+          hiddenRef={hiddenRef}
+          driving={driving}
+          showPadLabels={showPadLabels}
+          harnessRef={harnessRef}
+          ridePhaseRef={ridePhaseRef}
+          hiddenParts={hiddenParts}
+          showRider={showRider}
+          onParts={onParts}
+          revealing={revealing}
+          revealStartRef={revealStartRef}
+          trimmed={trimmed}
+          onRevealDone={onRevealDone}
+          lightsOn={lightsOn}
+          lightDim={lightDim}
+          lightTemp={lightTemp}
+        />
+      </Canvas>
+      {contextLost ? (
+        <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-[#100d0b]/90 px-4 text-center text-amber-100">
+          <div className="text-sm font-semibold">
+            WebGL context lost — restoring garage viewport...
+          </div>
+          <button
+            type="button"
+            onClick={handleManualReload}
+            className="rounded-md border border-amber-500/50 bg-amber-500/20 px-3 py-1.5 text-xs font-medium text-amber-100 transition hover:bg-amber-500/30"
+          >
+            Reload viewport
+          </button>
+        </div>
+      ) : null}
+    </div>
   );
 }

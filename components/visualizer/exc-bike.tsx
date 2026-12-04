@@ -20,6 +20,12 @@ import {
 } from "@/lib/mxb/exc-parts";
 import { NARDO } from "@/lib/mxb/finish";
 import { frameAt } from "@/lib/mxb/reveal";
+import {
+  CRF_STEERING_RAKE_RAD,
+  FORK_LOWER_SET,
+  computeSteeringLinkage,
+  measureForkRakeRad,
+} from "@/lib/mxb/steering";
 import type { Telemetry } from "@/lib/mxb/types";
 import type { FrameTravel, Pose6 } from "@/lib/mxb/motion";
 
@@ -39,6 +45,10 @@ type ExcRig = {
   frameMat: THREE.MeshPhysicalMaterial | null;
   carbonMix: { value: number };
   steer: THREE.Group;
+  /** Unsprung lower-fork + front-wheel group telescoping along the raked fork axis. */
+  forkLower: THREE.Group;
+  /** Measured head-tube / fork rake angle (rad). */
+  rakeRad: number;
   /** Yaw that squares the bars to the bike at plugin steer 0. */
   restYaw: number;
   clutch: THREE.Group;
@@ -451,21 +461,32 @@ function mountControls(
   pivot.name = "steerPivot";
   const steer = new THREE.Group();
   steer.name = "steer";
+  const forkLower = new THREE.Group();
+  forkLower.name = "forkLower";
   root.add(pivot);
   pivot.add(steer);
+  steer.add(forkLower);
   root.updateMatrixWorld(true);
 
   const head =
-    partCenter(byId, ["steering_head", "triple_clamp"]) ??
+    partCenter(byId, ["steering_head", "triple_clamp", "lower_clamp"]) ??
     new THREE.Vector3(0, 0.78, 0.38);
-  // Vertical axis on the centerline. The downloaded bars and wheel are already
-  // centered, so a tilted steer basis was what swung them off to one side.
+  const upperFork = partCenter(byId, ["fork_l", "fork_r"]);
+  const lowerFork = partCenter(byId, ["fork_lower_l", "fork_lower_r"]);
+  const rakeRad = measureForkRakeRad(upperFork, lowerFork, CRF_STEERING_RAKE_RAD);
+
+  // Tilt the steering pivot to the real CRF head-tube rake BEFORE attaching parts
+  // so every mesh keeps its exact zero-offset rest pose and steers around the true stem.
   head.x = 0;
   pivot.position.copy(root.worldToLocal(head.clone()));
+  pivot.rotation.set(-rakeRad, 0, 0);
   pivot.updateMatrixWorld(true);
 
-  const barObjects = STEER_PART_IDS.flatMap((id) => byId.get(id)?.objects ?? []);
-  for (const object of barObjects) steer.attach(object);
+  for (const id of STEER_PART_IDS) {
+    const objects = byId.get(id)?.objects ?? [];
+    const target = FORK_LOWER_SET.has(id) ? forkLower : steer;
+    for (const object of objects) target.attach(object);
+  }
 
   let restYaw = 0;
   const bar = widestBar(byId);
@@ -502,7 +523,7 @@ function mountControls(
     if (group) tubes.push({ id, group });
   }
 
-  return { steer, restYaw, clutch, frontBrake, rearBrake, shifter, throttle, tubes };
+  return { steer, forkLower, rakeRad, restYaw, clutch, frontBrake, rearBrake, shifter, throttle, tubes };
 }
 
 function prepareExcBike(source: THREE.Object3D): ExcRig {
@@ -652,6 +673,15 @@ function ExcMesh({
   }, [onParts, rig.parts]);
 
   useEffect(() => {
+    return () => {
+      for (const bulb of rig.bulbs) {
+        bulb.mesh.geometry.dispose();
+        bulb.mat.dispose();
+      }
+    };
+  }, [rig]);
+
+  useEffect(() => {
     if (revealing) done.current = false;
   }, [revealing]);
 
@@ -689,7 +719,11 @@ function ExcMesh({
       node.position.y = 0;
       node.rotation.x = 0;
     }
-    rig.steer.rotation.y = rig.restYaw + ((shot ? 0 : tel.steer) * Math.PI) / 180;
+    const linkage = computeSteeringLinkage(shot ? 0 : tel.steer, tel.suspLength[0], {
+      rakeRad: rig.rakeRad,
+    });
+    rig.steer.rotation.y = rig.restYaw + linkage.steerRad;
+    rig.forkLower.position.y = shot || !liveRef.current ? 0 : linkage.forkStrokeM * 0.65;
     if (tel.gear !== gear.current) {
       kick.current = Math.sign(tel.gear - gear.current) * 0.55;
       gear.current = tel.gear;

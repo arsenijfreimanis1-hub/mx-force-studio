@@ -18,10 +18,12 @@ import { speedKph } from "@/lib/mxb/forces";
 import {
   describePad,
   getActivePadMap,
+  idlePadTrace,
   isRiderPad,
   padTraceActive,
   readFirstGamepad,
   readPadTrace,
+  samePadTrace,
   setActivePadMap,
   type PadTrace,
 } from "@/lib/mxb/gamepad";
@@ -181,6 +183,12 @@ export function MxForceStudio() {
   const drivingRef = useRef(false);
   const padOnRef = useRef(false);
   const padNameRef = useRef("");
+  const lastPadHudRef = useRef<PadTrace>(idlePadTrace());
+  const lastHudHarnessRef = useRef<HarnessState | null>(null);
+  const lastHudPhaseRef = useRef<RidePhase | null>(null);
+  const lastHudTelRef = useRef<Telemetry | null>(null);
+  const lastHudEventRef = useRef<BikeEvent | null>(null);
+  const lastSheetCountRef = useRef(-1);
   const lastLiveAt = useRef(0);
   const traceRef = useRef(createTraceBuffer(900));
   const lastTraceMs = useRef(0);
@@ -537,9 +545,18 @@ export function MxForceStudio() {
       // Live applyLive also stamps lastHudRef; keep harness off that clock.
       if (now - lastHarnessHud.current >= HUD_MS) {
         lastHarnessHud.current = now;
-        setHudHarness(harnessRef.current);
-        setHudPhase(ridePhaseRef.current.phase);
-        setPadHud(padTrace);
+        if (harnessRef.current !== lastHudHarnessRef.current) {
+          lastHudHarnessRef.current = harnessRef.current;
+          setHudHarness(harnessRef.current);
+        }
+        if (ridePhaseRef.current.phase !== lastHudPhaseRef.current) {
+          lastHudPhaseRef.current = ridePhaseRef.current.phase;
+          setHudPhase(ridePhaseRef.current.phase);
+        }
+        if (!samePadTrace(lastPadHudRef.current, padTrace)) {
+          lastPadHudRef.current = padTrace;
+          setPadHud(padTrace);
+        }
       }
       const mode = logModeRef.current;
       const shouldLog = mode === "start" || (mode === "auto" && nextDriving);
@@ -590,12 +607,27 @@ export function MxForceStudio() {
       }
       if (now - lastHudRef.current < HUD_MS) return;
       lastHudRef.current = now;
-      setHudTel(telemetryRef.current);
-      setHudEvent(eventRef.current);
-      setSheetCount(sheetRef.current.len);
-      setSheetSeconds(sheetDurationS(sheetRef.current));
-      setHudHarness(harnessRef.current);
-      setHudPhase(ridePhaseRef.current.phase);
+      if (telemetryRef.current !== lastHudTelRef.current) {
+        lastHudTelRef.current = telemetryRef.current;
+        setHudTel(telemetryRef.current);
+      }
+      if (eventRef.current !== lastHudEventRef.current) {
+        lastHudEventRef.current = eventRef.current;
+        setHudEvent(eventRef.current);
+      }
+      if (sheetRef.current.len !== lastSheetCountRef.current) {
+        lastSheetCountRef.current = sheetRef.current.len;
+        setSheetCount(sheetRef.current.len);
+        setSheetSeconds(sheetDurationS(sheetRef.current));
+      }
+      if (harnessRef.current !== lastHudHarnessRef.current) {
+        lastHudHarnessRef.current = harnessRef.current;
+        setHudHarness(harnessRef.current);
+      }
+      if (ridePhaseRef.current.phase !== lastHudPhaseRef.current) {
+        lastHudPhaseRef.current = ridePhaseRef.current.phase;
+        setHudPhase(ridePhaseRef.current.phase);
+      }
       if (replayRef.current || recordingRef.current) {
         setReplayProgress(replayProgressRef.current);
         if (replayRef.current) {
