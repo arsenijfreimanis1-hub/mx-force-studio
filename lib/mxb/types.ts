@@ -17,7 +17,6 @@ export type Telemetry = {
   accelG: Vec3;
   yaw: number;
   pitch: number;
-  /** Degrees. PiBoSo chassis Euler: negative = left. */
   roll: number;
   yawRate: number;
   pitchRate: number;
@@ -39,15 +38,6 @@ export type Telemetry = {
   steerTorqueNm: number;
   time: number;
   trackPos: number;
-  /** Row-major 3×3 chassis matrix from MX Bikes / MaxTM. */
-  rot?: number[];
-  lapNum?: number;
-  lapInvalid?: boolean;
-  lastLapMs?: number;
-  bestLap?: boolean;
-  split?: number;
-  splitTimeMs?: number;
-  splitBestDiffMs?: number;
 };
 
 export type BikeEvent = {
@@ -65,8 +55,6 @@ export type BikeEvent = {
   trackId: string;
   trackName: string;
   trackLength: number;
-  /** 1 = testing, 2 = race, 4 = straight rhythm. */
-  eventType?: number;
 };
 
 export type SessionInfo = {
@@ -142,19 +130,32 @@ export type ScenarioId =
   | "jump"
   | "landing"
   | "wheelie"
+  | "crash"
   | "sandbox";
 
 export type SandboxInputs = {
   throttle: number;
   frontBrake: number;
   rearBrake: number;
-  clutch: number;
   steer: number;
   lean: number;
+  /** Rider fore/aft lean, -1 tuck … +1 sit back. */
+  leanFB: number;
+  /** Rider left/right lean offset, -1 left … +1 right. */
+  leanLR: number;
+  /** 0 = standing on the pegs, 1 = sitting. */
+  sit: number;
   pitch: number;
   speedKph: number;
   frontTravel: number;
   rearTravel: number;
   rpm: number;
   gear: number;
+};
+
+/** Rider body inputs that are not part of the MX Bikes plugin packet. */
+export type RiderBodyInputs = {
+  sit: number;
+  leanFB: number;
+  leanLR: number;
 };

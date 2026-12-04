@@ -10,7 +10,7 @@ export {
   GRAVITY,
   REAR_R,
   REAR_Z,
-} from "./bike.ts";
+} from "./bike";
 
 export const DEFAULT_SESSION: SessionInfo = {
   session: 1,
@@ -60,9 +60,11 @@ export const DEFAULT_SANDBOX: SandboxInputs = {
   throttle: 0,
   frontBrake: 0,
   rearBrake: 0,
-  clutch: 0,
   steer: 0,
   lean: 0,
+  leanFB: 0,
+  leanLR: 0,
+  sit: 0,
   pitch: 0,
   speedKph: 0,
   frontTravel: 0.34,

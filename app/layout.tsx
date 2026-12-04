@@ -16,7 +16,7 @@ const geistMono = Geist_Mono({
 export const metadata: Metadata = {
   title: "MX Bikes Force Studio",
   description:
-    "Motocross garage visualizer for MX Bikes. The skeleton stays put; the frame origin moves ±1 m from live telemetry.",
+    "Motocross force studio for MX Bikes. A six-joint motion rig, rider movement, and live forces from the 250.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

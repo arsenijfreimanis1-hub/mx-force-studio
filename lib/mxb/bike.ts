@@ -1,6 +1,6 @@
 import type { BikeEvent } from "./types";
 
-/** YZ250F-class 250F chassis. Wet bike ~105 kg; rider assumed 75 kg. */
+/** Garage defaults: MX2-class mass/geometry. Visual bike is the Sketchfab 450 EXC. */
 export const DEFAULT_MASS_KG = 180;
 export const DEFAULT_WHEELBASE_M = 1.476;
 export const DEFAULT_CG_HEIGHT_M = 0.56;
@@ -11,10 +11,18 @@ export const REAR_Z = -0.728;
 export const FRONT_R = 0.35;
 export const REAR_R = 0.32;
 
+/**
+ * Narrow motion-deck plate under the bike. Tires hang off the sides; the
+ * chassis underside seats on this top face. Keep in sync with MotionRig.
+ */
+export const DECK_THICKNESS = 0.01;
+export const DECK_TOP_Y = -0.05;
+export const DECK_CENTER_Y = DECK_TOP_Y - DECK_THICKNESS / 2;
+
 export const DEFAULT_EVENT: BikeEvent = {
-  riderName: "",
-  bikeId: "",
-  bikeName: "",
+  riderName: "You",
+  bikeId: "450exc",
+  bikeName: "450 EXC",
   gears: 5,
   maxRpm: 14000,
   limiter: 14400,
@@ -22,9 +30,8 @@ export const DEFAULT_EVENT: BikeEvent = {
   maxFuel: 6.1,
   suspMaxTravel: [0.31, 0.312],
   steerLock: 48,
-  category: "",
-  trackId: "",
-  trackName: "",
+  category: "MX2",
+  trackId: "studio",
+  trackName: "Force studio",
   trackLength: 0,
-  eventType: 0,
 };

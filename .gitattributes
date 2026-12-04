@@ -1,9 +1,3 @@
-* text=auto
-
-*.bat text eol=crlf
-*.cmd text eol=crlf
-*.ps1 text eol=crlf
-
-*.dlo binary
-*.ico binary
-*.zip binary
+SELECT/*.cmd text eol=crlf
+*.blend binary
+*.glb binary

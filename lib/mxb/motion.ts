@@ -1,756 +1,547 @@
-import { resolveAttitude } from "./attitude.ts";
-import {
-  CART_XZ_M,
-  CART_Y_M,
-  cartesianUseful,
-  createCartesianState,
-  stepCartesian,
-  type CartesianState,
-} from "./cartesian.ts";
-import { chassisCues, heaveFromCues } from "./channels.ts";
-import { detectCrash, isAirborne, isParked, isStopped } from "./crash.ts";
-import { BIKE_SCALE, DEFAULT_ROD_LENGTH, DEFAULT_ROD_STROKE, PLATFORM_HOME_Y } from "./dims.ts";
-import { clampDof, dofAxes, maskPose, type DofLevel } from "./dof.ts";
-import { clampPoseToRodStroke } from "./rods.ts";
-import type { Telemetry, Vec3 } from "./types";
-
-export { worldToChassis } from "./cartesian.ts";
-export { CART_XZ_M, CART_Y_M };
-export { BIKE_SCALE, DEFAULT_ROD_LENGTH, DEFAULT_ROD_STROKE, PLATFORM_HOME_Y };
-
-/** Bottom-middle of the main cradle, bike-local meters. */
-export const FRAME_BOTTOM: Vec3 = { x: 0, y: 0.09, z: 0.02 };
+import { DEFAULT_WHEELBASE_M, GRAVITY } from "./bike";
+import { REST_SUSP } from "./defaults";
+import type { Telemetry } from "./types";
 
 /**
- * Stewart-platform mid-stroke. ±1 m heave then still clears the garage floor.
- * Rider-head washout (Barbagli / MORIS) is computed about this deck height.
+ * Serial motorcycle rig. Six actuators, one joint each, stacked base → rider:
+ *
+ *   yaw (rotary) → surge (linear) → sway (linear) → heave (linear)
+ *     → pitch (rotary) → roll (rotary)
+ *
+ * The command for each joint is that degree of freedom. Forward kinematics is
+ * the product of those six transforms. There is no leg-length solver.
+ *
+ * A deck on four vertical posts cannot do this. Heave, pitch, and roll already
+ * determine the height of every point on a rigid plane,
+ *
+ *   h(x, z) = heave + x * sin(roll) - z * sin(pitch)
+ *
+ * so the fourth post length is fixed by the other three (h_fl + h_rr = h_fr + h_rl).
+ * It adds no degree of freedom, and the deck still cannot surge, sway, or yaw.
+ *
+ * This is not a Stewart platform either. A hexapod couples six angled legs into
+ * one parallel mechanism. Here each actuator owns one joint, and the joints do
+ * not fight each other.
+ *
+ * Cueing is classical washout, with the motorcycle exception that chassis roll
+ * and pitch are followed directly (they are the lean and the wheelie). Sustained
+ * acceleration that the attitude does not already produce becomes a slow tilt.
+ * The onset that does not fit in the tilt goes to the linear joints and washes
+ * back to center. Yaw follows yaw rate only — heading itself is unbounded.
  */
 
-/** Lowest remaining frame tube vs the rig origin (after FRAME_CENTER_Y pin). */
-export const FRAME_LOW_Y = (0.28 + 0.55) * BIKE_SCALE;
-/** Half-length used to keep rolled/pitched tubes off the pad. */
-export const FRAME_HALF_SPAN = 0.72 * BIKE_SCALE;
-export const FLOOR_CLEAR_Y = 0.12;
+export type ActuatorId = "yaw" | "surge" | "sway" | "heave" | "pitch" | "roll";
 
-/** Rider vestibular point above the cradle, bike-local meters (seat → inner ear). */
-export const RIDER_HEAD: Vec3 = { x: 0, y: 0.95, z: 0.04 };
+export type RigPose = Record<ActuatorId, number>;
 
-export type FrameTravel = {
-  /** Half-range in meters. Default 1 = ±1 m left/right. */
-  limitX: number;
-  /** Half-range in meters. Default 1 = ±1 m up/down. */
-  limitY: number;
-  /** Half-range in meters. Default 1 = ±1 m forward/back. */
-  limitZ: number;
-  /** Half-range in radians. Default ≈ 40° so a berm lean is visible. */
-  limitRoll: number;
-  /** Half-range in radians. Default ≈ 28°. */
-  limitPitch: number;
-  /** Half-range in radians. Default ≈ 15°. */
-  limitYaw: number;
-  /** Extra live smoothing seconds for noisy IMU channels. */
-  smoothTau: number;
-  /** 1 = default cue strength. */
-  response: number;
-  /** Always 6. Kept so older travel JSON still sanitizes. */
-  dof: DofLevel;
-  /** Max deck m/s. */
-  rateLin: number;
-  /** Max deck rad/s. */
-  rateAng: number;
-  /** Visual slerp seconds. */
-  visualTau: number;
-  /** Live: ignore Euler/pedal tilt while parked. Pad demo turns this off. */
-  parkLock: boolean;
-  /** +1 = Three.js X matches pose pitch (nose down). −1 = wheelie goes nose-up. */
-  visualPitch: number;
-  /** Deck roll vs plugin Euler. Default −1 so in-game left is camera-left. */
-  leanSign: number;
-  /** Half-range each support rod may grow or shrink from rest, meters. */
-  rodStroke: number;
+export const ACTUATOR_LIMIT: Record<ActuatorId, number> = {
+  yaw: 15,
+  surge: 0.14,
+  sway: 0.1,
+  heave: 0.11,
+  pitch: 22,
+  roll: 32,
 };
 
-/**
- * Three.js +X with +Z-forward is nose-down. Plugin Euler +pitch is also
- * nose-down; `PITCH_FOLLOW` already maps a wheelie to pose.pitch > 0
- * (lean back). Multiply by −1 so that lean-back draws nose-up in the garage.
- */
-export const VISUAL_PITCH_SIGN = -1;
+export const ACTUATOR_META: {
+  id: ActuatorId;
+  name: string;
+  unit: string;
+  linear: boolean;
+}[] = [
+  { id: "yaw", name: "Yaw", unit: "°", linear: false },
+  { id: "surge", name: "Surge", unit: "m", linear: true },
+  { id: "sway", name: "Sway", unit: "m", linear: true },
+  { id: "heave", name: "Heave", unit: "m", linear: true },
+  { id: "pitch", name: "Pitch", unit: "°", linear: false },
+  { id: "roll", name: "Roll", unit: "°", linear: false },
+];
 
-export function visualPitch(posePitch: number, sign: number = VISUAL_PITCH_SIGN) {
-  return posePitch * (sign < 0 ? -1 : 1);
-}
-
-/** Standard gravity (m/s²). Must match `GRAVITY` in bike.ts. */
-const GRAVITY = 9.80665;
-
-/**
- * Classical translational washout (Nahon & Reid / MORIS motorcycle WF):
- *   ẍ + 2 ζω ẋ + ω² x = a
- * ω² = g so 1 G of specific force settles at 1 m, then travel clamps.
- */
-export const WASH_OMEGA = Math.sqrt(GRAVITY);
-export const WASH_ZETA = 1;
-/** Riding: snap the deck home faster so the next cue has travel left. */
-export const WASH_OMEGA_RIDE = WASH_OMEGA * 1.85;
-/** Faster rotational washout — MX rates are much quicker than aircraft. */
-export const WASH_OMEGA_ANG = 6.4;
-const INTEGRATOR_HZ = 120;
-/** Follow plugin Euler. Rest uses a longer tau so parked IMU noise dies. */
-const ATTITUDE_TAU = 0.032;
-const ATTITUDE_TAU_REST = 0.22;
-/** Linear m/s a strapped rider can take without being thrown. */
-export const HUMAN_LIN_MS = 1.15;
-/** Angular rad/s. ~77°/s — a berm lean, not a twitch. */
-export const HUMAN_ANG_RS = 1.35;
-/** Grounded whoops stay on the shocks. Air tracks the ballistic arc. */
-const HEAVE_TAU_GROUND = 0.12;
-const HEAVE_TAU_AIR = 0.08;
-/**
- * Chase-cam deck roll. Plugin m_fRoll negative is in-game left, but that
- * Euler draws the opposite way on the +Z-forward garage.
- */
-export const LEAN_FOLLOW = -1;
-/**
- * Plugin / rxPitch positive is nose-down (front drops). An in-game wheelie
- * is negative m_fPitch. Flip so pose.pitch > 0 leans the garage back.
- */
-const PITCH_FOLLOW = -1;
-/** World jump height (m) that fills ±heave travel — typical MX table. */
-const JUMP_WORLD_M = CART_Y_M;
-const REST_SUSP_F = 0.205;
-const REST_SUSP_R = 0.208;
-const SAG_TAU_QUIET = 3.5;
-const SAG_TAU_BUSY = 8;
-/** Residual lateral tilt only — lean-follow owns the berm. */
-const TILT_ROLL_BLEND = 0.04;
-const GAME_PITCH_DEG = 1.5;
-const HEAD_ACCEL_CLAMP = 14;
-
-export const DEFAULT_FRAME_TRAVEL: FrameTravel = {
-  limitX: 1,
-  limitY: 1,
-  limitZ: 1,
-  limitRoll: (40 * Math.PI) / 180,
-  limitPitch: (28 * Math.PI) / 180,
-  limitYaw: (15 * Math.PI) / 180,
-  smoothTau: 0.08,
-  response: 1,
-  dof: 6,
-  rateLin: HUMAN_LIN_MS,
-  rateAng: HUMAN_ANG_RS,
-  visualTau: 0.04,
-  parkLock: true,
-  visualPitch: VISUAL_PITCH_SIGN,
-  leanSign: LEAN_FOLLOW,
-  rodStroke: DEFAULT_ROD_STROKE,
+const RATE: Record<ActuatorId, number> = {
+  yaw: 55,
+  surge: 0.55,
+  sway: 0.5,
+  heave: 0.7,
+  pitch: 70,
+  roll: 90,
 };
 
-/** Garage rig — 6DOF with calmer follow so the deck tracks the live bike. */
-export const STUDIO_TRAVEL: FrameTravel = {
-  limitX: 0.7,
-  limitY: 0.55,
-  limitZ: 0.7,
-  limitRoll: (40 * Math.PI) / 180,
-  limitPitch: (32 * Math.PI) / 180,
-  limitYaw: (16 * Math.PI) / 180,
-  smoothTau: 0.07,
-  response: 1,
-  dof: 6,
-  rateLin: 1.4,
-  rateAng: 1.55,
-  visualTau: 0.032,
-  parkLock: true,
-  visualPitch: VISUAL_PITCH_SIGN,
-  leanSign: LEAN_FOLLOW,
-  rodStroke: DEFAULT_ROD_STROKE,
-};
+const HOME_RATE = 1.7;
 
-export const TRAVEL_STORAGE_KEY = "mxb-force-studio.travel.v4";
+type Channel = { y: number; x: number };
 
-function finiteOr(n: unknown, fallback: number) {
-  const v = Number(n);
-  return Number.isFinite(v) ? v : fallback;
-}
-
-export function sanitizeTravel(
-  raw: (Partial<FrameTravel> & { rodLength?: number }) | null | undefined,
-  fallback: FrameTravel = STUDIO_TRAVEL,
-): FrameTravel {
-  const src = raw ?? {};
-  // v3 `rodLength` used to splay the steel base. Read it only to drop it.
-  void src.rodLength;
-  return {
-    limitX: clamp(finiteOr(src.limitX, fallback.limitX), 0, 2.5),
-    limitY: clamp(finiteOr(src.limitY, fallback.limitY), 0, 2.5),
-    limitZ: clamp(finiteOr(src.limitZ, fallback.limitZ), 0, 2.5),
-    limitRoll: clamp(finiteOr(src.limitRoll, fallback.limitRoll), 0, (80 * Math.PI) / 180),
-    limitPitch: clamp(finiteOr(src.limitPitch, fallback.limitPitch), 0, (80 * Math.PI) / 180),
-    limitYaw: clamp(finiteOr(src.limitYaw, fallback.limitYaw), 0, (80 * Math.PI) / 180),
-    smoothTau: clamp(finiteOr(src.smoothTau, fallback.smoothTau), 0.008, 0.4),
-    response: clamp(finiteOr(src.response, fallback.response), 0.05, 4),
-    dof: clampDof(src.dof ?? fallback.dof),
-    rateLin: clamp(finiteOr(src.rateLin, fallback.rateLin), 0.15, 8),
-    rateAng: clamp(finiteOr(src.rateAng, fallback.rateAng), 0.15, 8),
-    visualTau: clamp(finiteOr(src.visualTau, fallback.visualTau), 0.008, 0.25),
-    parkLock: src.parkLock !== false,
-    visualPitch: finiteOr(src.visualPitch, fallback.visualPitch) < 0 ? -1 : 1,
-    leanSign: finiteOr(src.leanSign, fallback.leanSign) < 0 ? -1 : 1,
-    // Garage slider is 0.08–0.55. Allow 1 m so washout identity tests still
-    // measure ω² = g without the actuator band shrinking a 1 G hold.
-    rodStroke: clamp(finiteOr(src.rodStroke, fallback.rodStroke), 0.08, 1),
-  };
-}
-
-export function loadStoredTravel(fallback: FrameTravel = STUDIO_TRAVEL): FrameTravel {
-  try {
-    if (typeof localStorage === "undefined") return fallback;
-    const raw = localStorage.getItem(TRAVEL_STORAGE_KEY);
-    if (!raw) return fallback;
-    return sanitizeTravel(JSON.parse(raw) as Partial<FrameTravel>, fallback);
-  } catch {
-    return fallback;
-  }
-}
-
-export function saveStoredTravel(travel: FrameTravel) {
-  try {
-    if (typeof localStorage === "undefined") return;
-    localStorage.setItem(TRAVEL_STORAGE_KEY, JSON.stringify(sanitizeTravel(travel)));
-  } catch {
-    // quota / private mode
-  }
-}
-
-/** 6DOF pose of the motion base (radians). */
-export type Pose6 = {
-  x: number;
-  y: number;
-  z: number;
-  yaw: number;
-  pitch: number;
-  roll: number;
-};
-
-export function identityPose(): Pose6 {
-  return { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0 };
-}
-
-export type MotionFilter = {
-  x: number;
-  vx: number;
-  y: number;
-  z: number;
-  vz: number;
-  yaw: number;
-  vyaw: number;
-  pitchHp: number;
-  vpitch: number;
-  rollHp: number;
-  vroll: number;
-  tiltPitch: number;
-  tiltRoll: number;
-  followPitch: number;
-  followRoll: number;
-  wx: number;
-  wy: number;
-  wz: number;
-  sAx: number;
-  sAy: number;
-  sAz: number;
-  sRoll: number;
-  sPitch: number;
-  sYawRate: number;
-  sPitchRate: number;
-  sRollRate: number;
-  sagF: number;
-  sagR: number;
-  wasAir: boolean;
-  airY: number;
+export type RigMemory = {
+  surge: Channel;
+  sway: Channel;
+  heave: Channel;
+  yaw: Channel;
+  pitchRate: Channel;
+  rollRate: Channel;
+  unmatched: number;
+  pose: RigPose;
+  wasHome: boolean;
+  /** Pre-crash ground impact. 0 = clear, 1 = the bars are being protected. */
+  pcgi: number;
+  prevAy: number;
+  haveAy: boolean;
+  /** Armed while a fall is coming, through the hit, until the bike is calm. */
+  fallArmed: boolean;
+  /** Airborne ballistic & rotational momentum state preserved from last ground contact. */
+  wasAirborne: boolean;
+  airTime: number;
   airVy: number;
-  landSink: number;
-  landSinkV: number;
-  /** Slow EMA of on-track world Y — the surface the game is actually on. */
-  groundY: number;
-  groundPrimed: boolean;
-  prevWorldY: number;
-  /** Drifting Cartesian origin for live world XYZ. */
-  cart: CartesianState;
-  /** Hysteresis so cart does not flicker on/off around walking speed. */
-  cartOn: boolean;
-  /** null until parked / high-mag sample locks G vs m/s² for the session. */
-  unitsMs2: boolean | null;
-  primed: boolean;
-  shown: Pose6;
+  airHeight: number;
+  launchYaw: number;
+  airPitch: number;
+  airRoll: number;
+  airYaw: number;
+  airPitchRate: number;
+  airRollRate: number;
+  airYawRate: number;
+  prevAirPitch: number;
+  prevAirRoll: number;
+  prevAirYaw: number;
+  prevAirVelY: number;
+  haveGround: boolean;
+  lastGroundVelY: number;
+  lastGroundPitch: number;
+  lastGroundRoll: number;
+  lastGroundYaw: number;
+  lastGroundPitchRate: number;
+  lastGroundRollRate: number;
+  lastGroundYawRate: number;
 };
 
-export function createMotionFilter(): MotionFilter {
+const DEG = Math.PI / 180;
+
+function wrapDeg(angle: number) {
+  let a = (((angle + 180) % 360) + 360) % 360 - 180;
+  if (a < -180) a += 360;
+  return a;
+}
+
+function channel(): Channel {
+  return { y: 0, x: 0 };
+}
+
+export function basePose(): RigPose {
+  return { yaw: 0, surge: 0, sway: 0, heave: 0, pitch: 0, roll: 0 };
+}
+
+export function createRigMemory(): RigMemory {
   return {
-    x: 0,
-    vx: 0,
-    y: 0,
-    z: 0,
-    vz: 0,
-    yaw: 0,
-    vyaw: 0,
-    pitchHp: 0,
-    vpitch: 0,
-    rollHp: 0,
-    vroll: 0,
-    tiltPitch: 0,
-    tiltRoll: 0,
-    followPitch: 0,
-    followRoll: 0,
-    wx: 0,
-    wy: 0,
-    wz: 0,
-    sAx: 0,
-    sAy: 1,
-    sAz: 0,
-    sRoll: 0,
-    sPitch: 0,
-    sYawRate: 0,
-    sPitchRate: 0,
-    sRollRate: 0,
-    sagF: REST_SUSP_F,
-    sagR: REST_SUSP_R,
-    wasAir: false,
-    airY: 0,
+    surge: channel(),
+    sway: channel(),
+    heave: channel(),
+    yaw: channel(),
+    pitchRate: channel(),
+    rollRate: channel(),
+    unmatched: 0,
+    pose: basePose(),
+    wasHome: false,
+    pcgi: 0,
+    prevAy: 1,
+    haveAy: false,
+    fallArmed: false,
+    wasAirborne: false,
+    airTime: 0,
     airVy: 0,
-    landSink: 0,
-    landSinkV: 0,
-    groundY: 0,
-    groundPrimed: false,
-    prevWorldY: 0,
-    cart: createCartesianState(),
-    cartOn: false,
-    unitsMs2: null,
-    primed: false,
-    shown: identityPose(),
+    airHeight: 0,
+    launchYaw: 0,
+    airPitch: 0,
+    airRoll: 0,
+    airYaw: 0,
+    airPitchRate: 0,
+    airRollRate: 0,
+    airYawRate: 0,
+    prevAirPitch: 0,
+    prevAirRoll: 0,
+    prevAirYaw: 0,
+    prevAirVelY: 0,
+    haveGround: false,
+    lastGroundVelY: 0,
+    lastGroundPitch: 0,
+    lastGroundRoll: 0,
+    lastGroundYaw: 0,
+    lastGroundPitchRate: 0,
+    lastGroundRollRate: 0,
+    lastGroundYawRate: 0,
   };
 }
 
-export function resetMotionFilter(filter: MotionFilter) {
-  Object.assign(filter, createMotionFilter());
+/**
+ * Sustained surge, sway, and tilt need the bike to actually be moving.
+ * Throttle and brake at a standstill are not acceleration.
+ */
+export function motionCueScale(t: Telemetry) {
+  const speed = Math.max(
+    Math.abs(t.speedMs),
+    Math.abs(t.wheelSpeed[0]),
+    0.5 * Math.abs(t.wheelSpeed[1]),
+  );
+  return clamp((speed - 1) / 2.5, 0, 1);
+}
+
+function onGround(t: Telemetry) {
+  return t.wheelMaterial[0] > 0 || t.wheelMaterial[1] > 0;
+}
+
+/**
+ * Pre-crash ground impact. A fall, a hard vertical hit, or a sharp vertical
+ * jerk closes the *linear* actuator rates before the bars can snap a wrist.
+ * Pitch and roll always follow the chassis at full rate while airborne so
+ * whips and scrubs stay inside ROM instead of lagging toward home.
+ */
+function updatePcgi(mem: RigMemory, t: Telemetry, dt: number) {
+  const airborne = !onGround(t);
+  if (airborne && t.velocity.y < -1.5) mem.fallArmed = true;
+  if (!airborne && mem.fallArmed && t.accelG.y < 1.8 && t.velocity.y > -0.4) {
+    mem.fallArmed = false;
+  }
+
+  let jerk = 0;
+  if (mem.haveAy && dt > 1e-4) jerk = (t.accelG.y - mem.prevAy) / dt;
+  mem.prevAy = t.accelG.y;
+  mem.haveAy = true;
+
+  let threat = 0;
+  if (mem.fallArmed && airborne && t.velocity.y < -1.5) {
+    threat = Math.max(threat, clamp((-t.velocity.y - 1.5) / 6, 0, 1));
+  }
+  if (mem.fallArmed && t.accelG.y > 2.2) {
+    threat = Math.max(threat, clamp((t.accelG.y - 2.2) / 3.5, 0, 1));
+  }
+  // Rate spikes only count on the ground — air whips must stay responsive.
+  if (!airborne) {
+    threat = Math.max(threat, clamp((Math.abs(t.pitchRate) - 80) / 140, 0, 1));
+    threat = Math.max(threat, clamp((Math.abs(t.rollRate) - 90) / 180, 0, 1));
+  }
+  // Rising vertical G is the impact. Unloading into the air is not.
+  if (jerk > 18) {
+    threat = Math.max(threat, clamp((jerk - 18) / 30, 0, 1));
+  }
+
+  mem.pcgi = threat > mem.pcgi ? threat : stepLowpass(mem.pcgi, threat, dt, 0.45);
+  return mem.pcgi;
 }
 
 function clamp(n: number, min: number, max: number) {
   return Math.min(max, Math.max(min, n));
 }
 
-function deg(n: number) {
-  return (n * Math.PI) / 180;
+function stepHighpass(state: Channel, input: number, dt: number, tau: number) {
+  const a = tau / (tau + dt);
+  const y = a * (state.y + input - state.x);
+  state.y = y;
+  state.x = input;
+  return y;
 }
 
-function follow(current: number, target: number, dt: number, tau: number) {
-  if (tau <= 1e-4) return target;
-  const a = 1 - Math.exp(-dt / tau);
-  return current + (target - current) * a;
+function stepLowpass(y: number, input: number, dt: number, tau: number) {
+  const a = dt / (tau + dt);
+  return y + a * (input - y);
 }
 
-/**
- * MX Bikes documents chassis accel in G, but some builds emit m/s².
- * Parked specific force is ~1 G; m/s² parked is ~9.8.
- * Pass a locked unit flag so whoops/jumps cannot flicker across the 4.2 edge.
- */
-export function detectForceUnitsMs2(mag: number, prev: boolean | null): boolean | null {
-  if (prev != null) return prev;
-  if (mag > 6.5) return true;
-  if (mag > 0.55 && mag < 1.8) return false;
-  return null;
+function seed(state: Channel, input: number) {
+  state.x = input;
+  state.y = 0;
 }
 
-export function specificForceG(raw: Vec3, forceIsMs2: boolean | null = null): Vec3 {
-  if (forceIsMs2 === true) {
-    return { x: raw.x / GRAVITY, y: raw.y / GRAVITY, z: raw.z / GRAVITY };
-  }
-  if (forceIsMs2 === false) return raw;
-  const mag = Math.hypot(raw.x, raw.y, raw.z);
-  if (mag > 4.2) {
-    return { x: raw.x / GRAVITY, y: raw.y / GRAVITY, z: raw.z / GRAVITY };
-  }
-  return raw;
+function slew(current: number, target: number, rate: number, dt: number) {
+  const max = rate * dt;
+  const delta = target - current;
+  if (delta > max) return current + max;
+  if (delta < -max) return current - max;
+  return target;
 }
 
-/** Closed-form critically damped step to `a / ω²` meters. */
-export function washoutStepResponse(accelMs2: number, t: number) {
-  const ss = accelMs2 / (WASH_OMEGA * WASH_OMEGA);
-  const wt = WASH_OMEGA * t;
-  return ss * (1 - Math.exp(-wt) * (1 + wt));
-}
-
-function stepAxis(
-  pos: number,
-  vel: number,
-  accel: number,
-  dt: number,
-  limit: number,
-  omega: number,
-): { pos: number; vel: number } {
-  const z = WASH_ZETA;
-  let x = pos;
-  let v = vel;
-  const steps = Math.max(1, Math.ceil(dt * INTEGRATOR_HZ));
-  const h = dt / steps;
-  for (let i = 0; i < steps; i++) {
-    v += (accel - 2 * z * omega * v - omega * omega * x) * h;
-    x += v * h;
-  }
-  if (x > limit) {
-    x = limit;
-    if (v > 0) v = 0;
-  } else if (x < -limit) {
-    x = -limit;
-    if (v < 0) v = 0;
-  }
-  return { pos: x, vel: v };
-}
-
-function rateLimit(current: number, target: number, dt: number, limit: number) {
-  const maxDelta = limit * dt;
-  return current + clamp(target - current, -maxDelta, maxDelta);
-}
-
-/** Lift heave so a leaned/pitched frame stays above the garage floor. */
-export function clearPoseFromFloor(pose: Pose6, homeY = PLATFORM_HOME_Y): Pose6 {
-  const drop =
-    FRAME_HALF_SPAN * Math.abs(Math.sin(pose.roll)) +
-    FRAME_HALF_SPAN * 0.65 * Math.abs(Math.sin(pose.pitch));
-  const lowest = homeY + pose.y + FRAME_LOW_Y - drop;
-  if (lowest >= FLOOR_CLEAR_Y) return pose;
-  return { ...pose, y: pose.y + (FLOOR_CLEAR_Y - lowest) };
+function seedFilters(mem: RigMemory, t: Telemetry) {
+  const rollRad = clamp(t.roll, -70, 70) * DEG;
+  const pitchRad = clamp(t.pitch, -50, 50) * DEG;
+  const expectedLateral = -Math.tan(rollRad);
+  const unmatched = t.accelG.z - Math.sin(pitchRad);
+  seed(mem.sway, t.accelG.x - expectedLateral);
+  seed(mem.heave, t.accelG.y - 1);
+  seed(mem.yaw, t.yawRate);
+  seed(mem.pitchRate, t.pitchRate);
+  seed(mem.rollRate, t.rollRate);
+  seed(mem.surge, t.accelG.z - Math.sin(mem.pose.pitch * DEG));
+  mem.unmatched = unmatched;
 }
 
 /**
- * Specific force at the rider's head (Barbagli washout location).
- * a_head = a_seat + α×r + ω×(ω×r), then converted back to G.
+ * Normalized front fork compression past static sag (0 = at/above sag, 1 = bottomed).
  */
-export function riderHeadSpecificForceG(
-  gForce: Vec3,
-  telemetry: Telemetry,
-  prevW: Vec3,
-  dt: number,
-): { g: Vec3; w: Vec3 } {
-  const wx = deg(telemetry.pitchRate);
-  const wy = deg(telemetry.yawRate);
-  const wz = deg(telemetry.rollRate);
-  const h = Math.max(0.0008, dt);
-  const ax = (wx - prevW.x) / h;
-  const ay = (wy - prevW.y) / h;
-  const az = (wz - prevW.z) / h;
-  const rx = RIDER_HEAD.x;
-  const ry = RIDER_HEAD.y;
-  const rz = RIDER_HEAD.z;
+export function frontForkCompression(t: Telemetry): number {
+  return clamp((REST_SUSP[0] - t.suspLength[0]) / REST_SUSP[0], 0, 1);
+}
 
-  const tx = ay * rz - az * ry;
-  const ty = az * rx - ax * rz;
-  const tz = ax * ry - ay * rx;
+/**
+ * Calibrated longitudinal tilt cue (degrees).
+ * Positive acceleration retains washout tilt; braking is calibrated against
+ * actual front suspension compression and real chassis pitch so light/normal
+ * fork dive in MX Bikes does not over-pitch into a false stoppie.
+ */
+export function calibratedLongitudinalTiltDeg(t: Telemetry, unmatched: number): number {
+  const clamped = clamp(unmatched, -1.2, 1.2);
+  if (clamped >= 0) {
+    return Math.atan(clamped) * (180 / Math.PI) * 0.22;
+  }
+  const frontComp = frontForkCompression(t);
+  const rearPlanted = t.wheelMaterial[1] > 0;
+  const suspDiveDeg = clamp(
+    Math.atan(
+      ((REST_SUSP[0] - t.suspLength[0]) - (REST_SUSP[1] - t.suspLength[1])) / DEFAULT_WHEELBASE_M,
+    ) *
+      (180 / Math.PI),
+    0,
+    10,
+  );
+  // Keep brake tilt proportional to real fork compression rather than piling
+  // full car-style washout tilt on top of chassis pitch.
+  const brakeGain = 0.025 + 0.055 * frontComp;
+  const rawTilt = Math.atan(clamped) * (180 / Math.PI) * brakeGain;
+  if (!rearPlanted) return rawTilt;
+  // With both wheels on the ground, cap extra washout dive near the real fork dive.
+  const maxExtraDive = Math.max(1.2, suspDiveDeg * 0.6 + 1.0);
+  return Math.max(rawTilt, -maxExtraDive);
+}
 
-  const cx = wy * rz - wz * ry;
-  const cy = wz * rx - wx * rz;
-  const cz = wx * ry - wy * rx;
-  const nx = wy * cz - wz * cy;
-  const ny = wz * cx - wx * cz;
-  const nz = wx * cy - wy * cx;
+function enterAirborne(mem: RigMemory, t: Telemetry) {
+  const launchPitch = Math.abs(t.pitch) > 0.5 || !mem.haveGround ? t.pitch : mem.lastGroundPitch;
+  const launchRoll = Math.abs(t.roll) > 0.5 || !mem.haveGround ? t.roll : mem.lastGroundRoll;
+  const launchYaw = mem.haveGround ? mem.lastGroundYaw : t.yaw;
+
+  let launchVy = t.velocity.y;
+  if (Math.abs(launchVy) < 0.05) {
+    if (mem.haveGround && Math.abs(mem.lastGroundVelY) > 0.05) {
+      launchVy = mem.lastGroundVelY;
+    } else if (launchPitch > 2 && t.speedMs > 1) {
+      launchVy = t.speedMs * Math.sin(clamp(launchPitch, 0, 45) * DEG);
+    }
+  }
+
+  mem.wasAirborne = true;
+  mem.airTime = 0;
+  mem.airVy = launchVy;
+  mem.airHeight = 0;
+  mem.launchYaw = launchYaw;
+  mem.airPitch = launchPitch;
+  mem.airRoll = launchRoll;
+  mem.airYaw = wrapDeg(t.yaw - launchYaw);
+  mem.airPitchRate = Math.abs(t.pitchRate) > 0.5 ? t.pitchRate : mem.lastGroundPitchRate;
+  mem.airRollRate = Math.abs(t.rollRate) > 0.5 ? t.rollRate : mem.lastGroundRollRate;
+  mem.airYawRate = Math.abs(t.yawRate) > 0.5 ? t.yawRate : mem.lastGroundYawRate;
+  mem.prevAirPitch = t.pitch;
+  mem.prevAirRoll = t.roll;
+  mem.prevAirYaw = t.yaw;
+  mem.prevAirVelY = t.velocity.y;
+  mem.unmatched = 0;
+}
+
+function recordGroundState(mem: RigMemory, t: Telemetry) {
+  mem.haveGround = true;
+  mem.lastGroundVelY = t.velocity.y;
+  mem.lastGroundPitch = t.pitch;
+  mem.lastGroundRoll = t.roll;
+  mem.lastGroundYaw = t.yaw;
+  mem.lastGroundPitchRate = t.pitchRate;
+  mem.lastGroundRollRate = t.rollRate;
+  mem.lastGroundYawRate = t.yawRate;
+}
+
+function airborneCommands(mem: RigMemory, t: Telemetry, dt: number): RigPose {
+  if (!mem.wasAirborne) enterAirborne(mem, t);
+  mem.airTime += dt;
+
+  // Ballistic vertical motion under gravity. Between telemetry packets (or when
+  // velocity.y is not populated), gravity propagates airVy continuously; when
+  // live telemetry updates velocity.y, reconcile gently so real jumps stay locked.
+  mem.airVy = clamp(mem.airVy - GRAVITY * dt, -25, 25);
+  const velYChanged = Math.abs(t.velocity.y - mem.prevAirVelY) > 1e-3;
+  if (velYChanged || (Math.abs(t.velocity.y) > 0.05 && mem.airTime < 0.06)) {
+    mem.airVy = stepLowpass(mem.airVy, t.velocity.y, dt, 0.1);
+  }
+  mem.prevAirVelY = t.velocity.y;
+  mem.airHeight = clamp(mem.airHeight + mem.airVy * dt, -4, 6);
+
+  // Coherent ballistic heave: rises with upward launch velocity, crests at apex,
+  // and descends smoothly under gravity without mid-air washout collapse.
+  const heave = clamp(
+    mem.airVy * 0.018 + mem.airHeight * 0.022,
+    -ACTUATOR_LIMIT.heave,
+    ACTUATOR_LIMIT.heave,
+  );
+
+  // Rotational momentum from last ground contact + controlled air stabilization.
+  // Aerodynamic/gyroscopic damping prevents uncontrolled tumbling/flailing.
+  const rotDamp = Math.exp(-dt * 1.4);
+  const pitchMoved = Math.abs(t.pitch - mem.prevAirPitch) > 1e-3;
+  const rollMoved = Math.abs(t.roll - mem.prevAirRoll) > 1e-3;
+  const yawMoved = Math.abs(wrapDeg(t.yaw - mem.prevAirYaw)) > 1e-3;
+
+  if (Math.abs(t.pitchRate) > 0.5) {
+    mem.airPitchRate = stepLowpass(mem.airPitchRate, clamp(t.pitchRate, -240, 240), dt, 0.06);
+  } else {
+    mem.airPitchRate *= rotDamp;
+  }
+  if (Math.abs(t.rollRate) > 0.5) {
+    mem.airRollRate = stepLowpass(mem.airRollRate, clamp(t.rollRate, -320, 320), dt, 0.06);
+  } else {
+    mem.airRollRate *= rotDamp;
+  }
+  if (Math.abs(t.yawRate) > 0.5) {
+    mem.airYawRate = stepLowpass(mem.airYawRate, clamp(t.yawRate, -240, 240), dt, 0.08);
+  } else {
+    mem.airYawRate *= rotDamp;
+  }
+
+  // Integrate rotational momentum, then fuse with telemetry attitude so live
+  // air corrections/whips track smoothly without freezing or snapping.
+  mem.airPitch += mem.airPitchRate * dt;
+  mem.airRoll += mem.airRollRate * dt;
+  mem.airYaw += mem.airYawRate * dt;
+
+  const pitchTau = pitchMoved || Math.abs(mem.airPitchRate) < 1 ? 0.07 : 0.35;
+  const rollTau = rollMoved || Math.abs(mem.airRollRate) < 1 ? 0.07 : 0.35;
+  mem.airPitch = stepLowpass(mem.airPitch, clamp(t.pitch, -65, 65), dt, pitchTau);
+  mem.airRoll = stepLowpass(mem.airRoll, clamp(t.roll, -85, 85), dt, rollTau);
+
+  const yawDelta = wrapDeg(t.yaw - mem.launchYaw);
+  if (yawMoved || Math.abs(yawDelta) > 0.5) {
+    mem.airYaw = stepLowpass(mem.airYaw, yawDelta, dt, 0.1);
+  } else {
+    // Hold momentum smoothly and gently bleed extreme static yaw offset.
+    mem.airYaw = stepLowpass(mem.airYaw, clamp(mem.airYaw, -ACTUATOR_LIMIT.yaw, ACTUATOR_LIMIT.yaw), dt, 0.6);
+  }
+
+  mem.prevAirPitch = t.pitch;
+  mem.prevAirRoll = t.roll;
+  mem.prevAirYaw = t.yaw;
+
+  // No ground reaction forces in free fall — smoothly center linear surge/sway
+  // instead of injecting phantom -tan(roll) / -sin(pitch) gravity terms.
+  const surge = stepLowpass(mem.pose.surge, 0, dt, 0.35);
+  const sway = stepLowpass(mem.pose.sway, 0, dt, 0.35);
+
+  // Keep ground washout filters quietly synced so touchdown is glitch-free.
+  seed(mem.surge, 0);
+  seed(mem.sway, 0);
+  seed(mem.heave, t.accelG.y - 1);
+  seed(mem.yaw, t.yawRate);
+  seed(mem.pitchRate, t.pitchRate);
+  seed(mem.rollRate, t.rollRate);
+  mem.unmatched = 0;
 
   return {
-    g: {
-      x: gForce.x + clamp(tx + nx, -HEAD_ACCEL_CLAMP, HEAD_ACCEL_CLAMP) / GRAVITY,
-      y: gForce.y + clamp(ty + ny, -HEAD_ACCEL_CLAMP, HEAD_ACCEL_CLAMP) / GRAVITY,
-      z: gForce.z + clamp(tz + nz, -HEAD_ACCEL_CLAMP, HEAD_ACCEL_CLAMP) / GRAVITY,
-    },
-    w: { x: wx, y: wy, z: wz },
+    yaw: clamp(mem.airYaw, -ACTUATOR_LIMIT.yaw, ACTUATOR_LIMIT.yaw),
+    surge: clamp(surge, -ACTUATOR_LIMIT.surge, ACTUATOR_LIMIT.surge),
+    sway: clamp(sway, -ACTUATOR_LIMIT.sway, ACTUATOR_LIMIT.sway),
+    heave,
+    pitch: clamp(mem.airPitch, -ACTUATOR_LIMIT.pitch, ACTUATOR_LIMIT.pitch),
+    roll: clamp(mem.airRoll, -ACTUATOR_LIMIT.roll, ACTUATOR_LIMIT.roll),
   };
 }
 
-export function stepMotion(
-  filter: MotionFilter,
-  telemetry: Telemetry,
-  dt: number,
-  travel: FrameTravel = DEFAULT_FRAME_TRAVEL,
-): Pose6 {
-  const step = Math.min(0.05, Math.max(0.0005, dt));
-  const travelUse = sanitizeTravel(travel, DEFAULT_FRAME_TRAVEL);
-  const dof = clampDof(travelUse.dof ?? 6);
-  const axes = dofAxes(dof);
-  const response = clamp(travelUse.response, 0.05, 4);
-  const leanFollow = travelUse.leanSign < 0 ? -1 : 1;
-  const parkLock = travelUse.parkLock !== false;
-  const limX = Math.max(0, travelUse.limitX);
-  const limY = Math.max(0, travelUse.limitY);
-  const limZ = Math.max(0, travelUse.limitZ);
-  const limRoll = Math.max(0, travelUse.limitRoll);
-  const limPitch = Math.max(0, travelUse.limitPitch);
-  const limYaw = Math.max(0, travelUse.limitYaw);
-  const smoothTau = Math.max(0.06, travelUse.smoothTau);
-
-  const mag = Math.hypot(telemetry.accelG.x, telemetry.accelG.y, telemetry.accelG.z);
-  filter.unitsMs2 = detectForceUnitsMs2(mag, filter.unitsMs2);
-  const rawG = specificForceG(telemetry.accelG, filter.unitsMs2);
-  const attitude = resolveAttitude(telemetry);
-
-  if (!filter.primed) {
-    filter.primed = true;
-    filter.sAx = rawG.x;
-    filter.sAy = rawG.y;
-    filter.sAz = rawG.z;
-    filter.sRoll = attitude.roll;
-    filter.sPitch = attitude.pitch;
-    filter.sYawRate = telemetry.yawRate;
-    filter.sPitchRate = telemetry.pitchRate;
-    filter.sRollRate = telemetry.rollRate;
-    filter.followRoll = deg(attitude.roll) * leanFollow;
-    filter.followPitch = deg(attitude.pitch) * PITCH_FOLLOW;
-    filter.wx = deg(telemetry.pitchRate);
-    filter.wy = deg(telemetry.yawRate);
-    filter.wz = deg(telemetry.rollRate);
+function commands(mem: RigMemory, t: Telemetry, dt: number): RigPose {
+  if (!onGround(t)) {
+    return airborneCommands(mem, t, dt);
   }
 
-  const crashed = detectCrash(telemetry);
-  const airborne = isAirborne(telemetry);
-  const parked = !crashed && isParked(telemetry);
-  const stopped = !crashed && isStopped(telemetry);
-  const restDeck = parkLock && (stopped || parked);
-  const riding = !crashed && !parked && !stopped;
-  const washOmega = riding ? WASH_OMEGA_RIDE : WASH_OMEGA;
-  const cartMode = crashed ? "crash" : airborne ? "air" : stopped ? "stop" : "ground";
-  if (airborne || telemetry.speedMs > 1.2) filter.cartOn = true;
-  else if (!airborne && telemetry.speedMs < 0.35) filter.cartOn = false;
-  const wantCart = true;
-  const useCart =
-    wantCart && filter.cartOn && cartesianUseful(telemetry.position, telemetry.speedMs, airborne);
-  const cart = useCart
-    ? stepCartesian(filter.cart, telemetry.position, telemetry.velocity, attitude.yaw, step, cartMode)
-    : { x: 0, y: 0, z: 0 };
-  const gTau = airborne ? 0.07 : smoothTau;
-
-  filter.sAx = follow(filter.sAx, rawG.x, step, smoothTau);
-  filter.sAy = follow(filter.sAy, rawG.y, step, gTau);
-  filter.sAz = follow(filter.sAz, rawG.z, step, smoothTau);
-  filter.sRoll = follow(filter.sRoll, attitude.roll, step, smoothTau);
-  filter.sPitch = follow(filter.sPitch, attitude.pitch, step, smoothTau);
-  filter.sYawRate = follow(filter.sYawRate, telemetry.yawRate, step, smoothTau);
-  filter.sPitchRate = follow(filter.sPitchRate, telemetry.pitchRate, step, smoothTau);
-  filter.sRollRate = follow(filter.sRollRate, telemetry.rollRate, step, smoothTau);
-
-  if (!airborne) {
-    const shaft = Math.abs(telemetry.suspVelocity[0]) + Math.abs(telemetry.suspVelocity[1]);
-    const sagTau = shaft < 0.9 ? SAG_TAU_QUIET : SAG_TAU_BUSY;
-    filter.sagF = follow(filter.sagF, telemetry.suspLength[0], step, sagTau);
-    filter.sagR = follow(filter.sagR, telemetry.suspLength[1], step, sagTau);
+  if (mem.wasAirborne) {
+    mem.wasAirborne = false;
+    mem.airTime = 0;
+    mem.airHeight = 0;
+    seed(mem.sway, t.accelG.x + Math.tan(clamp(t.roll, -70, 70) * DEG));
+    seed(mem.surge, t.accelG.z - Math.sin(mem.pose.pitch * DEG));
+    seed(mem.yaw, t.yawRate);
+    seed(mem.pitchRate, t.pitchRate);
+    seed(mem.rollRate, t.rollRate);
   }
+  recordGroundState(mem, t);
 
-  const cues = chassisCues(
-    {
-      ...telemetry,
-      accelG: { x: filter.sAx, y: filter.sAy, z: filter.sAz },
-      roll: filter.sRoll,
-      pitch: filter.sPitch,
-      yawRate: filter.sYawRate,
-    },
-    filter.sagF,
-    filter.sagR,
+  const rollRad = clamp(t.roll, -70, 70) * DEG;
+  const pitchRad = clamp(t.pitch, -50, 50) * DEG;
+  const moving = motionCueScale(t);
+  // Coordinated lean puts kinematic lateral G at -tan(roll) (positive roll = left).
+  const expectedLateral = -Math.tan(rollRad);
+  const residualLateral = (t.accelG.x - expectedLateral) * moving;
+  // Nose-up pitch already tilts gravity rearward by sin(pitch) in G.
+  const unmatched = (t.accelG.z - Math.sin(pitchRad)) * moving;
+  // PCGI softens the spikes. Chassis pitch and roll are still followed, just slower.
+  const soften = 1 - 0.65 * mem.pcgi;
+
+  const sway = clamp(
+    0.065 * stepHighpass(mem.sway, residualLateral, dt, 0.45),
+    -ACTUATOR_LIMIT.sway,
+    ACTUATOR_LIMIT.sway,
   );
-  const gForce = stopped
-    ? { x: 0, y: 1, z: 0 }
-    : { x: cues.swayG, y: cues.vertG, z: cues.surgeG };
-  const scale = GRAVITY * response;
-
-  const aSway = crashed ? 0 : gForce.x * scale;
-  const pedalSurge =
-    restDeck || crashed
-      ? 0
-      : (cues.throttle * 1.1 - cues.frontBrake * 2.2 - cues.rearBrake * 0.85) * GRAVITY * response * 0.14;
-  const aSurge = crashed ? 0 : gForce.z * scale + pedalSurge;
-  let heaveTarget: number;
-  let heaveTau = HEAVE_TAU_GROUND;
-  const climb = Number.isFinite(telemetry.velocity.y) ? telemetry.velocity.y : filter.airVy;
-  const worldY = telemetry.position.y;
-  const hasWorld = Number.isFinite(worldY);
-
-  if (hasWorld && !filter.groundPrimed) {
-    filter.groundY = worldY;
-    filter.groundPrimed = true;
-  }
-
-  if (crashed) {
-    filter.airY = 0;
-    filter.airVy = 0;
-    filter.landSink = follow(filter.landSink, 0, step, 0.07);
-    filter.landSinkV = follow(filter.landSinkV, 0, step, 0.07);
-    heaveTarget = 0;
-    heaveTau = 0.07;
-  } else if (airborne) {
-    if (!filter.wasAir) {
-      filter.airY = 0;
-      filter.airVy = climb;
-      filter.landSink = 0;
-      filter.landSinkV = 0;
-    } else {
-      filter.airVy = follow(filter.airVy, climb, step, 0.04);
-      filter.airY += filter.airVy * step;
-    }
-    const worldRel = hasWorld && filter.groundPrimed ? worldY - filter.groundY : filter.airY;
-    const worldMoved = hasWorld && Math.abs(worldY - filter.prevWorldY) > 0.003;
-    if (useCart && worldMoved) filter.airY = follow(filter.airY, cart.y, step, 0.05);
-    else if (worldMoved) filter.airY = follow(filter.airY, worldRel, step, 0.06);
-    heaveTarget = clamp((filter.airY / JUMP_WORLD_M) * limY * response, -limY, limY);
-    heaveTau = HEAVE_TAU_AIR;
-  } else if (stopped) {
-    filter.airY = 0;
-    filter.airVy = 0;
-    filter.landSink = follow(filter.landSink, 0, step, 0.12);
-    filter.landSinkV = 0;
-    if (hasWorld) filter.groundY = follow(filter.groundY, worldY, step, 0.35);
-    heaveTarget = 0;
-    heaveTau = ATTITUDE_TAU_REST;
-  } else {
-    if (filter.wasAir) {
-      const impact = Math.max(0, -filter.airVy, -climb);
-      filter.landSink = -clamp(0.08 + impact * 0.04, 0.06, 0.28) * response;
-      filter.landSinkV = 0;
-      filter.airY = 0;
-      filter.y = Math.min(0, filter.y);
-    }
-    filter.airVy = follow(filter.airVy, 0, step, 0.06);
-    if (hasWorld) filter.groundY = follow(filter.groundY, worldY, step, 0.85);
-    const sink = stepAxis(filter.landSink, filter.landSinkV, 0, step, limY, washOmega * 1.05);
-    filter.landSink = sink.pos;
-    filter.landSinkV = sink.vel;
-    const ride = useCart
-      ? clamp(cart.y / JUMP_WORLD_M, -1, 1) * limY * 0.22
-      : hasWorld && filter.groundPrimed
-        ? clamp((worldY - filter.groundY) / JUMP_WORLD_M, -1, 1) * limY * 0.22
-        : 0;
-    const whoop = heaveFromCues(cues, response) * limY * 0.38;
-    heaveTarget = ride + whoop + filter.landSink;
-    if (Math.abs(filter.landSink) > 0.03) heaveTau = 0.1;
-  }
-  filter.wasAir = airborne;
-
-  if (!axes.x && !axes.z) {
-    filter.x = follow(filter.x, 0, step, 0.06);
-    filter.vx = follow(filter.vx, 0, step, 0.05);
-    filter.z = follow(filter.z, 0, step, 0.06);
-    filter.vz = follow(filter.vz, 0, step, 0.05);
-  } else if (useCart && !stopped && !crashed) {
-    const cartGain = 0.5;
-    const tx = clamp(cart.x / CART_XZ_M, -1, 1) * limX * response * cartGain;
-    const tz = clamp(cart.z / CART_XZ_M, -1, 1) * limZ * response * cartGain;
-    filter.x = follow(filter.x, tx, step, 0.07);
-    filter.z = follow(filter.z, tz, step, 0.07);
-    // Held gas / coast must not park the frame at the surge stop.
-    if (Math.abs(gForce.z) < 0.16) {
-      filter.z = follow(filter.z, 0, step, 0.1);
-    }
-    filter.vx = follow(filter.vx, 0, step, 0.08);
-    filter.vz = follow(filter.vz, 0, step, 0.08);
-  } else {
-    const sway = stepAxis(filter.x, filter.vx, aSway, step, limX, washOmega);
-    filter.x = sway.pos;
-    filter.vx = sway.vel;
-
-    const surge = stepAxis(filter.z, filter.vz, aSurge, step, limZ, washOmega);
-    filter.z = surge.pos;
-    filter.vz = surge.vel;
-  }
-
-  if (stopped || crashed) {
-    const homeTau = crashed ? 0.07 : 0.14;
-    filter.x = follow(filter.x, 0, step, homeTau);
-    filter.vx = follow(filter.vx, 0, step, 0.08);
-    filter.z = follow(filter.z, 0, step, homeTau);
-    filter.vz = follow(filter.vz, 0, step, 0.08);
-    if (crashed) {
-      filter.yaw = follow(filter.yaw, 0, step, 0.07);
-      filter.vyaw = follow(filter.vyaw, 0, step, 0.07);
-    }
-  }
-
-  if (!axes.y) {
-    filter.y = follow(filter.y, 0, step, 0.06);
-    filter.landSink = follow(filter.landSink, 0, step, 0.06);
-    heaveTarget = 0;
-  }
-  filter.y = clamp(follow(filter.y, heaveTarget, step, heaveTau), -limY, limY);
-
-  const yawAccel = stopped || crashed
-    ? 0
-    : airborne
-      ? (deg(filter.sYawRate) * 2.6 + deg(cues.steerDeg) * 0.65 + deg(filter.sRollRate) * 0.12) * response
-      : (deg(filter.sYawRate) * 1.4 + deg(cues.steerDeg) * 0.12) * response;
-  const yawLim = crashed ? limYaw : airborne ? Math.max(limYaw, (34 * Math.PI) / 180) : limYaw;
-  const yawOmega = airborne ? WASH_OMEGA_ANG * 0.42 : WASH_OMEGA_ANG;
-  const yaw = stepAxis(filter.yaw, filter.vyaw, yawAccel, step, yawLim, yawOmega);
-  filter.yaw = yaw.pos;
-  filter.vyaw = yaw.vel;
-
-  filter.rollHp = follow(filter.rollHp, 0, step, 0.12);
-  filter.vroll = 0;
-  filter.pitchHp = follow(filter.pitchHp, 0, step, 0.12);
-  filter.vpitch = 0;
-
-  const gameOwnsPitch = Math.abs(attitude.pitch) >= GAME_PITCH_DEG;
-  const pedalPitch =
-    restDeck || gameOwnsPitch
-      ? 0
-      : (cues.throttle * 0.24 - cues.frontBrake * 0.4 - cues.rearBrake * 0.1) * response;
-  // Game Euler owns a real wheelie/stoppie. Pedals only fill in when Euler is late.
-  const tiltPitchTarget = restDeck || crashed ? 0 : pedalPitch;
-  const tiltRollTarget = restDeck || crashed ? 0 : Math.atan(-gForce.x) * TILT_ROLL_BLEND * response;
-  const tiltRate = (70 * Math.PI) / 180;
-  const tiltTau = 0.1;
-  filter.tiltPitch = rateLimit(filter.tiltPitch, tiltPitchTarget, step, tiltRate);
-  filter.tiltRoll = rateLimit(filter.tiltRoll, tiltRollTarget, step, tiltRate);
-  filter.tiltPitch = follow(filter.tiltPitch, tiltPitchTarget, step, tiltTau);
-  filter.tiltRoll = follow(filter.tiltRoll, tiltRollTarget, step, tiltTau);
-
-  const rollCmd = restDeck || crashed ? 0 : attitude.roll;
-  const pitchCmd = restDeck || crashed ? 0 : attitude.pitch;
-  const busyPitch =
-    Math.abs(attitude.pitch) > 8 || Math.abs(telemetry.pitchRate) > 36 || cues.frontBrake > 0.55 || cues.throttle > 0.75;
-  const attitudeTau = restDeck ? ATTITUDE_TAU_REST : busyPitch ? 0.018 : ATTITUDE_TAU;
-  filter.followRoll = follow(filter.followRoll, deg(rollCmd) * leanFollow, step, attitudeTau);
-  filter.followPitch = follow(filter.followPitch, deg(pitchCmd) * PITCH_FOLLOW, step, attitudeTau);
-
-  const rollLimit = limRoll;
-  const pitchLimit = limPitch;
-
-  if (hasWorld) filter.prevWorldY = worldY;
-
-  const rawShown = maskPose(
-    clearPoseFromFloor({
-      x: filter.x,
-      y: filter.y,
-      z: filter.z,
-      yaw: clamp(filter.yaw, -limYaw, limYaw),
-      pitch: clamp(filter.followPitch + filter.tiltPitch, -pitchLimit, pitchLimit),
-      roll: clamp(filter.followRoll + filter.tiltRoll, -rollLimit, rollLimit),
-    }),
-    dof,
+  const heave = clamp(
+    0.05 * soften * stepHighpass(mem.heave, t.accelG.y - 1, dt, 0.35),
+    -ACTUATOR_LIMIT.heave,
+    ACTUATOR_LIMIT.heave,
   );
-  const limited = limitShownPose(filter.shown, rawShown, step, dof, travelUse);
-  filter.shown = clampPoseToRodStroke(limited, travelUse.rodStroke, PLATFORM_HOME_Y, travelUse.visualPitch);
+  const yaw = clamp(
+    0.035 * stepHighpass(mem.yaw, t.yawRate, dt, 0.3),
+    -ACTUATOR_LIMIT.yaw,
+    ACTUATOR_LIMIT.yaw,
+  );
 
-  return filter.shown;
+  mem.unmatched = stepLowpass(mem.unmatched, unmatched, dt, 0.7);
+  const tiltDeg = calibratedLongitudinalTiltDeg(t, mem.unmatched);
+  const rawPitchKick = 0.012 * soften * stepHighpass(mem.pitchRate, t.pitchRate, dt, 0.2);
+  // Attenuate downward braking pitch kick when both wheels are planted so sudden
+  // front-brake grabs do not spike into a stoppie.
+  const brakingDown = rawPitchKick < 0 && t.frontBrake > 0.05 && t.wheelMaterial[1] > 0;
+  const pitchKick = brakingDown ? rawPitchKick * 0.35 : rawPitchKick;
+  const rollKick = 0.01 * soften * stepHighpass(mem.rollRate, t.rollRate, dt, 0.2);
+
+  const pitch = clamp(t.pitch + tiltDeg + pitchKick, -ACTUATOR_LIMIT.pitch, ACTUATOR_LIMIT.pitch);
+  const roll = clamp(t.roll + rollKick, -ACTUATOR_LIMIT.roll, ACTUATOR_LIMIT.roll);
+
+  // Longitudinal onset the current pitch does not already represent.
+  const represented = Math.sin(mem.pose.pitch * DEG);
+  const surge = clamp(
+    0.08 * stepHighpass(mem.surge, (t.accelG.z - represented) * moving, dt, 0.55),
+    -ACTUATOR_LIMIT.surge,
+    ACTUATOR_LIMIT.surge,
+  );
+
+  return { yaw, surge, sway, heave, pitch, roll };
 }
 
-/** Cap deck velocity so a human on the frame is not thrown by a twitch. */
-export function limitShownPose(
-  prev: Pose6,
-  next: Pose6,
-  dt: number,
-  _dof: DofLevel = 6,
-  travel?: Pick<FrameTravel, "rateLin" | "rateAng">,
-): Pose6 {
-  const lin = travel?.rateLin ?? HUMAN_LIN_MS;
-  const ang = travel?.rateAng ?? HUMAN_ANG_RS;
-  return {
-    x: rateLimit(prev.x, next.x, dt, lin),
-    y: rateLimit(prev.y, next.y, dt, lin),
-    z: rateLimit(prev.z, next.z, dt, lin),
-    yaw: rateLimit(prev.yaw, next.yaw, dt, ang),
-    pitch: rateLimit(prev.pitch, next.pitch, dt, ang),
-    roll: rateLimit(prev.roll, next.roll, dt, ang),
-  };
+export function stepRig(mem: RigMemory, t: Telemetry, dt: number, home: boolean): RigPose {
+  const step = Math.min(Math.max(dt, 0), 0.05);
+  if (!home && mem.wasHome) {
+    seedFilters(mem, t);
+    mem.wasAirborne = false;
+    mem.haveGround = false;
+  }
+  mem.wasHome = home;
+
+  const airborne = !onGround(t);
+  const pcgi = updatePcgi(mem, t, step);
+  const target = home ? basePose() : commands(mem, t, step);
+  // Full PCGI leaves about 30% of the linear rate. Pitch/roll/yaw keep full RATE
+  // in the air so the deck stays coherent and responsive within ROM.
+  const linearScale = home ? HOME_RATE : 1 - 0.7 * pcgi;
+  const next = basePose();
+  (Object.keys(target) as ActuatorId[]).forEach((id) => {
+    const attitude = id === "pitch" || id === "roll" || id === "yaw";
+    const scale = home ? HOME_RATE : attitude && airborne ? 1 : linearScale;
+    next[id] = slew(mem.pose[id], target[id], RATE[id] * scale, step);
+  });
+  mem.pose = next;
+  return next;
+}
+
+export function rigAtBase(pose: RigPose) {
+  return (
+    Math.abs(pose.yaw) < 0.4 &&
+    Math.abs(pose.pitch) < 0.4 &&
+    Math.abs(pose.roll) < 0.4 &&
+    Math.abs(pose.surge) < 0.003 &&
+    Math.abs(pose.sway) < 0.003 &&
+    Math.abs(pose.heave) < 0.003
+  );
 }

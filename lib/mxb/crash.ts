@@ -1,140 +1,176 @@
-import type { Telemetry, Vec3 } from "./types.ts";
-
-const GRAVITY = 9.80665;
-
-/** Plugin accel is G or m/s² — parked 1 G vs ~9.8. */
-export function accelAsG(raw: Vec3): Vec3 {
-  const mag = Math.hypot(raw.x, raw.y, raw.z);
-  if (mag > 4.2) {
-    return { x: raw.x / GRAVITY, y: raw.y / GRAVITY, z: raw.z / GRAVITY };
-  }
-  return raw;
-}
-
-/** Plugin flag plus a physics fallback when m_iCrashed lags a high-side. */
-export function detectCrash(tel: Telemetry): boolean {
-  if (tel.crashed) return true;
-  const roll = Math.abs(tel.roll);
-  const pitch = Math.abs(tel.pitch);
-  const rollRate = Math.abs(tel.rollRate);
-  const g = accelAsG(tel.accelG);
-  const gMag = Math.hypot(g.x, g.y, g.z);
-  if (roll > 62) return true;
-  if (pitch > 76) return true;
-  if (rollRate > 210 && roll > 30) return true;
-  if (gMag > 4.8 && roll > 40 && tel.speedMs < 7) return true;
-  if (tel.speedMs < 2.8 && roll > 46 && g.y < 0.5) return true;
-  if (
-    tel.wheelMaterial[0] === 0 &&
-    tel.wheelMaterial[1] === 0 &&
-    roll > 50 &&
-    Math.abs(tel.velocity.y) < 1.6 &&
-    tel.speedMs < 10
-  ) {
-    return true;
-  }
-  return false;
-}
-
-/** Bike is back on its wheels after a crash — safe to leave the crash pose. */
-export function crashRecovered(tel: Telemetry): boolean {
-  if (tel.crashed) return false;
-  if (detectCrash(tel)) return false;
-  return Math.abs(tel.roll) < 24 && Math.abs(tel.pitch) < 20 && tel.speedMs < 8;
-}
+import type { Telemetry, Vec3 } from "./types";
 
 /**
- * Both wheels off the ground, and the bike is actually leaving the dirt.
- * Some surfaces report material 0 while parked — that is not a jump.
+ * Crash detection for the motion rig.
+ *
+ * Attitude / rate / landing heuristics fight MX jump faces and scrubs, so the
+ * deck only homes on the game's crashed flag, a broken packet, or a respawn
+ * teleport. In-air and face lean keep tracking within actuator ROM.
  */
-export function isAirborne(tel: Telemetry): boolean {
-  if (tel.wheelMaterial[0] !== 0 || tel.wheelMaterial[1] !== 0) return false;
-  const g = accelAsG(tel.accelG);
-  if (g.y < 0.45) return true;
-  if (Math.abs(tel.velocity.y) > 0.45) return true;
-  if (tel.speedMs > 1.2) return true;
-  return false;
-}
+export type CrashPhase = "riding" | "homing" | "holding";
 
-/** Parked / rolling / jump / landing / crash — same idea as detectCrash. */
-export type RidePhase = "parked" | "ground" | "air" | "land" | "crash";
-
-export type RidePhaseFilter = {
-  phase: RidePhase;
-  landT: number;
+export type CrashAssessment = {
+  phase: CrashPhase;
+  crashed: boolean;
+  reasons: string[];
+  /** 1 = just thrown, 0 = back in the attack position. */
+  separation: number;
+  throwDir: Vec3;
 };
 
-export function createRidePhaseFilter(): RidePhaseFilter {
-  return { phase: "parked", landT: 0 };
+export type CrashMemory = {
+  phase: CrashPhase;
+  reasons: string[];
+  sinceTrip: number;
+  recoverTime: number;
+  pendingTime: number;
+  pendingKey: string;
+  separation: number;
+  throwDir: Vec3;
+  prevPos: Vec3 | null;
+  prevAir: boolean;
+};
+
+const MIN_CRASH_S = 0.85;
+const RECOVER_S = 0.5;
+const TELEPORT_M = 20;
+
+export function createCrashMemory(): CrashMemory {
+  return {
+    phase: "riding",
+    reasons: [],
+    sinceTrip: 0,
+    recoverTime: 0,
+    pendingTime: 0,
+    pendingKey: "",
+    separation: 0,
+    throwDir: { x: 0, y: 0.25, z: -0.35 },
+    prevPos: null,
+    prevAir: false,
+  };
 }
 
-export function stepRidePhase(filter: RidePhaseFilter, tel: Telemetry, dt: number): RidePhase {
-  if (detectCrash(tel)) {
-    filter.phase = "crash";
-    filter.landT = 0.75;
-    return filter.phase;
-  }
-  if (filter.phase === "crash") {
-    filter.landT -= dt;
-    if (!crashRecovered(tel)) filter.landT = Math.max(filter.landT, 0.2);
-    if (filter.landT > 0) return "crash";
-  }
-  if (isAirborne(tel)) {
-    filter.phase = "air";
-    filter.landT = 0;
-    return filter.phase;
-  }
-  if (filter.phase === "air") {
-    filter.phase = "land";
-    filter.landT = 0.55;
-  }
-  if (filter.phase === "land") {
-    const slam = accelAsG(tel.accelG).y > 1.45;
-    filter.landT -= dt;
-    if (slam) filter.landT = Math.max(filter.landT, 0.35);
-    if (filter.landT > 0) return "land";
-  }
-  if (isParked(tel) || isStopped(tel)) {
-    filter.phase = "parked";
-    return filter.phase;
-  }
-  filter.phase = "ground";
-  return filter.phase;
+function finiteTelemetry(t: Telemetry) {
+  const nums = [
+    t.speedMs,
+    t.accelG.x,
+    t.accelG.y,
+    t.accelG.z,
+    t.roll,
+    t.pitch,
+    t.yaw,
+    t.rollRate,
+    t.pitchRate,
+    t.yawRate,
+    t.position.x,
+    t.position.y,
+    t.position.z,
+  ];
+  return nums.every((n) => Number.isFinite(n));
 }
 
-export function describeRidePhase(phase: RidePhase): string {
-  if (phase === "crash") return "Crash";
-  if (phase === "air") return "In air";
-  if (phase === "land") return "Landing";
-  if (phase === "ground") return "On ground";
-  return "Parked";
+function onGround(t: Telemetry) {
+  return t.wheelMaterial[0] > 0 || t.wheelMaterial[1] > 0;
 }
 
-/** Below this, brake / gas / IMU must not invent deck tilt. */
-export const PARKED_SPEED_MS = 0.8;
-
-/**
- * Crawl or standstill: ignore pedals and IMU G. A berm at speed still tilts.
- */
-export function isParked(tel: Telemetry): boolean {
-  if (detectCrash(tel)) return false;
-  if (isAirborne(tel)) return false;
-  return tel.speedMs < PARKED_SPEED_MS;
+function throwFrom(t: Telemetry): Vec3 {
+  const speed = Math.hypot(t.velocity.x, t.velocity.y, t.velocity.z);
+  if (speed > 1.5) {
+    const scale = 0.55 / speed;
+    return {
+      x: t.velocity.x * scale,
+      y: Math.max(0.2, t.velocity.y * scale + 0.25),
+      z: t.velocity.z * scale,
+    };
+  }
+  const lean = (t.roll * Math.PI) / 180;
+  return { x: Math.sin(lean) * 0.45, y: 0.3, z: -0.2 };
 }
 
-/**
- * Resting on the pegs: no jump, no crash, no real lean.
- * IMU / Euler noise here is what made the parked bike jitter.
- */
-export function isStopped(tel: Telemetry): boolean {
-  if (detectCrash(tel)) return false;
-  if (isAirborne(tel)) return false;
-  if (tel.speedMs > 0.7 || tel.throttle > 0.08) return false;
-  if (Math.abs(tel.velocity.y) > 0.85) return false;
-  if (Math.abs(tel.roll) > 16 || Math.abs(tel.pitch) > 14 || Math.abs(tel.steer) > 16) return false;
-  const g = accelAsG(tel.accelG);
-  if (Math.abs(g.x) > 0.22 || Math.abs(g.z) > 0.22) return false;
-  if (Math.abs(g.y - 1) > 0.35) return false;
-  if (Math.abs(tel.yawRate) > 22) return false;
+function recovered(t: Telemetry) {
+  if (t.crashed || !finiteTelemetry(t)) return false;
+  if (Math.abs(t.roll) > 20 || Math.abs(t.pitch) > 16) return false;
+  if (Math.abs(t.rollRate) > 45 || Math.abs(t.pitchRate) > 45) return false;
+  if (!onGround(t) && t.speedMs > 2) return false;
   return true;
+}
+
+export function stepCrash(mem: CrashMemory, t: Telemetry, dt: number): void {
+  const step = Math.min(Math.max(dt, 0), 0.05);
+  const reasons: string[] = [];
+
+  if (!finiteTelemetry(t)) reasons.push("telemetry broke");
+  if (t.crashed) reasons.push("rider off the bike");
+  if (mem.prevPos && step > 0 && step < 0.25) {
+    const jump = Math.hypot(
+      t.position.x - mem.prevPos.x,
+      t.position.y - mem.prevPos.y,
+      t.position.z - mem.prevPos.z,
+    );
+    if (jump > TELEPORT_M) reasons.push("position jump");
+  }
+
+  mem.pendingTime = 0;
+  mem.pendingKey = "";
+
+  const tripped = reasons.length > 0;
+
+  if (mem.phase === "riding") {
+    if (tripped) {
+      mem.phase = "homing";
+      mem.reasons = reasons;
+      mem.sinceTrip = 0;
+      mem.recoverTime = 0;
+      mem.separation = 1;
+      mem.throwDir = throwFrom(t);
+    } else {
+      mem.separation = 0;
+    }
+  } else {
+    mem.sinceTrip += step;
+    if (tripped) {
+      for (const reason of reasons) {
+        if (!mem.reasons.includes(reason)) mem.reasons.push(reason);
+      }
+      mem.recoverTime = 0;
+      if (mem.phase === "holding") mem.phase = "homing";
+    } else if (recovered(t)) {
+      mem.recoverTime += step;
+    } else {
+      mem.recoverTime = 0;
+    }
+
+    const calm =
+      mem.sinceTrip >= MIN_CRASH_S && mem.recoverTime >= RECOVER_S && !tripped;
+    if (calm && mem.phase === "holding") {
+      mem.phase = "riding";
+      mem.reasons = [];
+      mem.sinceTrip = 0;
+      mem.recoverTime = 0;
+      mem.separation = 0;
+    } else {
+      const target = mem.phase === "homing" ? 0.75 : 0;
+      const rate = mem.phase === "homing" ? 1.4 : 1.8;
+      const delta = target - mem.separation;
+      const max = rate * step;
+      mem.separation += Math.abs(delta) <= max ? delta : Math.sign(delta) * max;
+    }
+  }
+
+  mem.prevPos = { x: t.position.x, y: t.position.y, z: t.position.z };
+  mem.prevAir = !onGround(t);
+}
+
+export function markRigHome(mem: CrashMemory) {
+  if (mem.phase === "homing") mem.phase = "holding";
+}
+
+export function crashAssessment(mem: CrashMemory): CrashAssessment {
+  return {
+    phase: mem.phase,
+    crashed: mem.phase !== "riding",
+    reasons: mem.reasons,
+    separation: mem.separation,
+    throwDir: mem.throwDir,
+  };
 }

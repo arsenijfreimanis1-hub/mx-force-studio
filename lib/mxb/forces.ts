@@ -2,8 +2,10 @@ import {
   DEFAULT_CG_HEIGHT_M,
   DEFAULT_MASS_KG,
   DEFAULT_WHEELBASE_M,
+  FRONT_R,
   FRONT_Z,
   GRAVITY,
+  REAR_R,
   REAR_Z,
 } from "./defaults";
 import type { BikeEvent, ForceId, ForceModel, ForceVector, Telemetry, Vec3 } from "./types";
@@ -35,6 +37,13 @@ function clamp(n: number, min: number, max: number) {
 function slipRatio(wheelMs: number, chassisMs: number) {
   const denom = Math.max(Math.abs(chassisMs), 1.2);
   return clamp((wheelMs - chassisMs) / denom, -1.5, 2.5);
+}
+
+/** 1 on a hooked tire, falling toward 0.35 once slip leaves the peak. */
+function traction(slip: number) {
+  const s = Math.abs(slip);
+  if (s <= 0.08) return 1;
+  return clamp(1 - (s - 0.08) * 0.7, 0.35, 1);
 }
 
 export const FORCE_META: Record<
@@ -122,7 +131,7 @@ export const FORCE_META: Record<
   gyro: {
     name: "Gyroscopic couple",
     shortName: "Gyro",
-    description: "Spinning wheels resist lean change. Stronger the faster the wheels turn.",
+    description: "Roll rate of the spinning wheels produces a yaw moment. I·ω × Ω, about the vertical axis.",
     color: "#f0abfc",
   },
 };
@@ -160,9 +169,11 @@ export function buildForceModel(
   const weight = massKg * GRAVITY;
   const verticalLoad = Math.max(0, telemetry.accelG.y) * weight;
   const longG = telemetry.accelG.z;
+  // ΔN = m * a * h / L. Positive forward accel unloads the front.
   const transfer = clamp((massKg * longG * GRAVITY * cgHeight) / wheelbase, -weight, weight);
+  const staticFront = 0.46;
 
-  let loadFront = verticalLoad * 0.46 - transfer;
+  let loadFront = verticalLoad * staticFront - transfer;
   let loadRear = verticalLoad - loadFront;
   if (!frontContact) {
     loadRear += Math.max(0, loadFront);
@@ -178,28 +189,39 @@ export function buildForceModel(
   const frontSlip = slipRatio(telemetry.wheelSpeed[0], telemetry.speedMs);
   const rearSlip = slipRatio(telemetry.wheelSpeed[1], telemetry.speedMs);
 
-  const driveCap = loadRear * 1.15;
-  const driveN =
+  // Longitudinal demand is limited by a friction cap. Past ~8% slip the tire
+  // falls off, so a spinning or locked wheel cannot keep making more force.
+  const muRear = 1.15;
+  const muFront = 1.35;
+  const driveCap = loadRear * muRear;
+  const driveDemand =
     rearContact && telemetry.gear > 0
       ? clamp(telemetry.throttle * (1 - telemetry.clutch) * driveCap, 0, driveCap)
       : 0;
-
-  const frontBrakeCap = loadFront * 1.35;
-  const rearBrakeCap = loadRear * 0.95;
-  const frontBrakeN = frontContact
+  const frontBrakeCap = loadFront * muFront;
+  const rearBrakeCap = loadRear * muRear;
+  const frontBrakeDemand = frontContact
     ? clamp(
         Math.max(telemetry.frontBrake, telemetry.brakePressureKpa[0] / 1800) * frontBrakeCap,
         0,
         frontBrakeCap,
       )
     : 0;
-  const rearBrakeN = rearContact
+  const rearBrakeDemand = rearContact
     ? clamp(
         Math.max(telemetry.rearBrake, telemetry.brakePressureKpa[1] / 1400) * rearBrakeCap,
         0,
         rearBrakeCap,
       )
     : 0;
+
+  const driveN = driveDemand * traction(rearSlip);
+  const frontBrakeN = frontBrakeDemand * traction(frontSlip);
+  let rearBrakeN = rearBrakeDemand * traction(rearSlip);
+  // Drive and rear brake share one contact patch. Keep the net inside μN.
+  const rearNet = clamp(driveN - rearBrakeN, -rearBrakeCap, driveCap);
+  const rearDriveN = Math.max(0, rearNet);
+  rearBrakeN = Math.max(0, -rearNet);
 
   const maxF = event.suspMaxTravel[0] || 0.31;
   const maxR = event.suspMaxTravel[1] || 0.315;
@@ -211,23 +233,24 @@ export function buildForceModel(
   const kR = weight * 0.52 / Math.max(sagR, 0.04);
   const cF = 1400;
   const cR = 1600;
-  const forkN = frontContact
-    ? kF * travelF + cF * telemetry.suspVelocity[0]
-    : 0;
-  const shockN = rearContact
-    ? kR * travelR + cR * telemetry.suspVelocity[1]
-    : 0;
+  // suspVelocity is d(length)/dt. Positive extends. Compression (negative rate)
+  // adds to the upward spring force: F = k·x - c·dL/dt.
+  const forkN = kF * travelF - cF * telemetry.suspVelocity[0];
+  const shockN = kR * travelR - cR * telemetry.suspVelocity[1];
 
   const aeroN = 0.42 * telemetry.speedMs * Math.abs(telemetry.speedMs);
   const longN = Math.abs(telemetry.accelG.z) * weight;
   const latN = Math.abs(telemetry.accelG.x) * weight;
   const vertN = Math.abs(telemetry.accelG.y) * weight;
-  const gyroNm =
-    0.018 *
-    (Math.abs(telemetry.wheelSpeed[0]) + Math.abs(telemetry.wheelSpeed[1])) *
-    Math.abs(telemetry.rollRate);
+  // Wheel spin is about the axle (lateral axis). Forward travel is a negative
+  // spin under the right-hand rule; crossed with a positive roll rate (about
+  // the forward axis) the yaw component is +I·(v/r)·Ω_roll.
+  const spinF = telemetry.wheelSpeed[0] / FRONT_R;
+  const spinR = telemetry.wheelSpeed[1] / REAR_R;
+  const rollRateRad = (telemetry.rollRate * Math.PI) / 180;
+  const gyroNm = (0.42 * spinF + 0.55 * spinR) * rollRateRad;
 
-  const cg = vec(0, cgHeight, -0.08);
+  const cg = vec(0, cgHeight, REAR_Z + staticFront * wheelbase);
   const frontPatch = vec(0, 0.02, FRONT_Z);
   const rearPatch = vec(0, 0.02, REAR_Z);
   const forkCrown = vec(0, 0.92, 0.58);
@@ -238,7 +261,7 @@ export function buildForceModel(
     force("gravity", weight, vec(0, -1, 0), cg),
     force("frontNormal", loadFront, vec(0, 1, 0), frontPatch),
     force("rearNormal", loadRear, vec(0, 1, 0), rearPatch),
-    force("drive", driveN, vec(0, 0, 1), rearPatch),
+    force("drive", rearDriveN, vec(0, 0, 1), rearPatch),
     force("frontBrake", frontBrakeN, vec(0, 0, -1), frontPatch),
     force("rearBrake", rearBrakeN, vec(0, 0, -1), rearPatch),
     force(
@@ -263,7 +286,13 @@ export function buildForceModel(
     force("shock", Math.abs(shockN), vec(0, Math.sign(shockN) || 1, 0), shockBody),
     force("aero", aeroN, vec(0, 0, -1), vec(0, 0.78, 0.2)),
     force("steer", Math.abs(telemetry.steerTorqueNm), vec(Math.sign(telemetry.steerTorqueNm) || 1, 0, 0), bars, "moment"),
-    force("gyro", gyroNm, vec(0, 0, 1), vec(0, WHEEL_Y, 0.02), "moment"),
+    force(
+      "gyro",
+      Math.abs(gyroNm),
+      vec(0, Math.sign(gyroNm) || 1, 0),
+      vec(0, WHEEL_Y, 0.02),
+      "moment",
+    ),
   ];
 
   return {
