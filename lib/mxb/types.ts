@@ -82,6 +82,8 @@ export type LivePacket = {
   session: SessionInfo;
   telemetry: Telemetry;
   receivedAt: number;
+  /** Bridge-stamped sequence for loss detection / archives. */
+  seq?: number;
 };
 
 export type ForceId =

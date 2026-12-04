@@ -2,7 +2,7 @@
 
 import dynamic from "next/dynamic";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Circle, Gamepad2, Loader2, Maximize2, Minimize2, PanelLeft, PanelRight, Radio, Square, Unplug, User } from "lucide-react";
+import { Circle, Eye, EyeOff, Gamepad2, Loader2, Maximize2, Minimize2, PanelLeft, PanelRight, Radio, Square, Unplug, User } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -17,6 +17,7 @@ import { DEFAULT_EVENT, DEFAULT_SANDBOX, restTelemetry } from "@/lib/mxb/default
 import { speedKph } from "@/lib/mxb/forces";
 import {
   describePad,
+  getActivePadMap,
   isRiderPad,
   padTraceActive,
   readFirstGamepad,
@@ -24,8 +25,20 @@ import {
   setActivePadMap,
   type PadTrace,
 } from "@/lib/mxb/gamepad";
-import { DEFAULT_PAD_MAP, type PadMap } from "@/lib/mxb/mxb-binds";
-import { newRecordingId, type RecordingFile, type RecordingMeta } from "@/lib/mxb/recording";
+import {
+  DEFAULT_PAD_MAP,
+  loadPadOverrides,
+  mergePadMap,
+  type PadMap,
+} from "@/lib/mxb/mxb-binds";
+import {
+  archiveFrameFromLive,
+  newRecordingId,
+  type RecFrame,
+  type RecordingFile,
+  type RecordingMeta,
+} from "@/lib/mxb/recording";
+import { PadBindsPanel } from "@/components/visualizer/pad-binds-panel";
 import {
   clockFromRecording,
   createReplaySync,
@@ -132,9 +145,19 @@ export function MxForceStudio() {
   const [syncName, setSyncName] = useState("");
   const [bikeParts, setBikeParts] = useState<ExcPartInfo[]>([]);
   const [hiddenParts, setHiddenParts] = useState<string[]>([]);
+  const [revealing, setRevealing] = useState(false);
+  const [trimmed, setTrimmed] = useState(false);
+  const [lightsOn, setLightsOn] = useState(false);
+  const [lightDim, setLightDim] = useState(0.65);
+  const [lightTemp, setLightTemp] = useState(0.55);
+  const revealStartRef = useRef(0);
   const [showRider, setShowRider] = useState(true);
   const [padHud, setPadHud] = useState(() => readPadTrace(null));
   const [bindSource, setBindSource] = useState(DEFAULT_PAD_MAP.source);
+  const [padId, setPadId] = useState("");
+  const [showReplayBar, setShowReplayBar] = useState(true);
+  const [replayProgress, setReplayProgress] = useState(0);
+  const [replayElapsedMs, setReplayElapsedMs] = useState(0);
   const [updateBanner, setUpdateBanner] = useState<{ id: string; builtId: string } | null>(null);
 
   const pollRef = useRef<() => Promise<void>>(async () => {});
@@ -170,9 +193,12 @@ export function MxForceStudio() {
   const lastSignFlipMs = useRef(0);
   const logModeRef = useRef<"off" | "auto" | "start">("off");
   const recBuf = useRef<RecordingFile["samples"]>([]);
+  const archiveBuf = useRef<RecFrame[]>([]);
+  const lastArchivePacketAt = useRef(0);
   const recStarted = useRef(0);
   const replayRef = useRef<RecordingFile | null>(null);
   const replayIndex = useRef(0);
+  const replayProgressRef = useRef(0);
   const syncRef = useRef(createReplaySync());
   const replayIdRef = useRef("");
   const syncNameRef = useRef("");
@@ -215,14 +241,35 @@ export function MxForceStudio() {
   }, []);
 
   useEffect(() => {
+    try {
+      const raw = localStorage.getItem("mxb-replay-bar");
+      if (raw === "0") setShowReplayBar(false);
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
+  useEffect(() => {
+    const applyBinds = (base: PadMap) => {
+      const gp = readFirstGamepad();
+      const overrides = loadPadOverrides();
+      const over = gp?.id ? overrides[gp.id] : null;
+      const merged = mergePadMap(base, over);
+      setActivePadMap(merged);
+      setBindSource(merged.source || base.source || DEFAULT_PAD_MAP.source);
+      if (gp) {
+        setPadId(gp.id);
+        setPadName(describePad(gp));
+      }
+    };
     fetch("/api/binds")
       .then((res) => res.json())
       .then((data: { map?: PadMap }) => {
-        if (!data.map) return;
-        setActivePadMap(data.map);
-        setBindSource(data.map.source || DEFAULT_PAD_MAP.source);
+        applyBinds(data.map ?? DEFAULT_PAD_MAP);
       })
-      .catch(() => {});
+      .catch(() => {
+        applyBinds(DEFAULT_PAD_MAP);
+      });
     fetch("/api/recordings")
       .then((res) => res.json())
       .then((data: { recordings?: RecordingMeta[] }) => {
@@ -235,7 +282,19 @@ export function MxForceStudio() {
     const poke = () => {
       const gp = readFirstGamepad();
       setPadOn(Boolean(gp?.connected));
-      if (gp) setPadName(describePad(gp));
+      if (gp) {
+        setPadName(describePad(gp));
+        setPadId(gp.id);
+        const overrides = loadPadOverrides();
+        const over = overrides[gp.id];
+        if (over) {
+          const merged = mergePadMap(getActivePadMap(), over);
+          setActivePadMap(merged);
+          setBindSource(merged.source);
+        }
+      } else {
+        setPadId("");
+      }
     };
     window.addEventListener("gamepadconnected", poke);
     window.addEventListener("gamepaddisconnected", poke);
@@ -315,6 +374,19 @@ export function MxForceStudio() {
     setBikeParts(parts);
   }, []);
 
+  const startReveal = () => {
+    revealStartRef.current = performance.now();
+    setRightOpen(false);
+    setRevealing(true);
+  };
+
+  const onRevealDone = useCallback((ids: string[]) => {
+    setRevealing(false);
+    setTrimmed(true);
+    saveHiddenParts(ids);
+    setHiddenParts(ids);
+  }, []);
+
   const togglePart = (id: string) => {
     setHiddenParts((current) => {
       const next = current.includes(id) ? current.filter((item) => item !== id) : [...current, id];
@@ -336,11 +408,15 @@ export function MxForceStudio() {
   };
 
   const showAllParts = () => {
+    setRevealing(false);
+    setTrimmed(false);
     saveHiddenParts([]);
     setHiddenParts([]);
   };
 
   const stripParts = () => {
+    setRevealing(false);
+    setTrimmed(false);
     const next = [...DEFAULT_HIDDEN_PARTS];
     saveHiddenParts(next);
     setHiddenParts(next);
@@ -427,12 +503,17 @@ export function MxForceStudio() {
         const sample = rec.samples[replayIndex.current];
         telemetryRef.current = sample.telemetry;
         liveRef.current = true;
+        const progress = rec.durationMs > 0 ? Math.min(1, elapsed / rec.durationMs) : 0;
+        replayProgressRef.current = progress;
         if (elapsed > rec.durationMs + 80) {
           replayClock.current = now;
           replayIndex.current = 0;
         }
+      } else if (recordingRef.current && recStarted.current) {
+        // Recording has no known end — keep the bar empty and show elapsed only.
+        replayProgressRef.current = 0;
       }
-      if (recordingRef.current && now - lastRecMs.current >= 33) {
+      if (recordingRef.current && now - lastRecMs.current >= 16) {
         lastRecMs.current = now;
         if (!recStarted.current) recStarted.current = now;
         recBuf.current.push({
@@ -515,6 +596,14 @@ export function MxForceStudio() {
       setSheetSeconds(sheetDurationS(sheetRef.current));
       setHudHarness(harnessRef.current);
       setHudPhase(ridePhaseRef.current.phase);
+      if (replayRef.current || recordingRef.current) {
+        setReplayProgress(replayProgressRef.current);
+        if (replayRef.current) {
+          setReplayElapsedMs(replayProgressRef.current * (replayRef.current.durationMs || 0));
+        } else if (recStarted.current) {
+          setReplayElapsedMs(now - recStarted.current);
+        }
+      }
     }, 16);
     return () => window.clearInterval(id);
   }, []);
@@ -588,6 +677,19 @@ export function MxForceStudio() {
           applyProfileToTelemetry(body.packet.telemetry, adaptRef.current),
           telemetryRef.current,
         );
+        if (recordingRef.current && body.packet.receivedAt !== lastArchivePacketAt.current) {
+          lastArchivePacketAt.current = body.packet.receivedAt;
+          if (!recStarted.current) recStarted.current = performance.now();
+          archiveBuf.current.push(
+            archiveFrameFromLive({
+              t: performance.now() - recStarted.current,
+              packet: body.packet,
+              pad: readPadTrace(readFirstGamepad()),
+              pose: poseRef.current,
+              seq: body.packet.seq,
+            }),
+          );
+        }
       } else {
         if (!wantLive) liveRef.current = false;
         else if (lastLiveAt.current && performance.now() - lastLiveAt.current > LIVE_HOLD_MS) {
@@ -710,13 +812,36 @@ export function MxForceStudio() {
     }
   };
 
+  const scrubReplay = (pct: number) => {
+    const rec = replayRef.current;
+    if (!rec || rec.samples.length === 0) return;
+    const clamped = Math.min(1, Math.max(0, pct));
+    const targetT = clamped * rec.durationMs;
+    let lo = 0;
+    let hi = rec.samples.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (rec.samples[mid].t < targetT) lo = mid + 1;
+      else hi = mid;
+    }
+    replayIndex.current = lo;
+    replayClock.current = performance.now() - targetT;
+    replayProgressRef.current = clamped;
+    setReplayProgress(clamped);
+    setReplayElapsedMs(targetT);
+    telemetryRef.current = rec.samples[lo].telemetry;
+  };
+
   const toggleRecord = async () => {
     if (recording) {
       recordingRef.current = false;
       setRecording(false);
       const samples = recBuf.current;
+      const archive = archiveBuf.current;
       recBuf.current = [];
+      archiveBuf.current = [];
       recStarted.current = 0;
+      lastArchivePacketAt.current = 0;
       if (samples.length < 2) return;
       const rec: RecordingFile = {
         id: newRecordingId(),
@@ -724,6 +849,7 @@ export function MxForceStudio() {
         startedAt: Date.now(),
         durationMs: samples[samples.length - 1]?.t ?? 0,
         samples,
+        archive: archive.length > 0 ? archive : undefined,
       };
       try {
         await fetch("/api/recordings", {
@@ -739,12 +865,16 @@ export function MxForceStudio() {
       return;
     }
     recBuf.current = [];
+    archiveBuf.current = [];
     recStarted.current = 0;
     lastRecMs.current = 0;
+    lastArchivePacketAt.current = 0;
     recordingRef.current = true;
     setReplayId("");
     replayRef.current = null;
     replayClock.current = 0;
+    setReplayProgress(0);
+    setReplayElapsedMs(0);
     setRecording(true);
   };
 
@@ -923,6 +1053,13 @@ export function MxForceStudio() {
             hiddenParts={hiddenParts}
             showRider={showRider}
             onParts={onBikeParts}
+            revealing={revealing}
+            revealStartRef={revealStartRef}
+            trimmed={trimmed}
+            onRevealDone={onRevealDone}
+            lightsOn={lightsOn}
+            lightDim={lightDim}
+            lightTemp={lightTemp}
           />
 
           <div className="absolute top-2 left-2 z-30 flex items-center gap-1">
@@ -948,6 +1085,13 @@ export function MxForceStudio() {
               <span className="max-w-[8rem] truncate text-amber-200">{bikeLabel}</span>
               <span>{speedKph(telemetry.speedMs).toFixed(0)}</span>
               <span>{gearLabel(telemetry.gear)}</span>
+              <span>{Math.round(telemetry.rpm)}</span>
+              <span className="text-white/60">
+                F{frontSuspPct} R{rearSuspPct}
+              </span>
+              <span className="text-white/60">
+                L{telemetry.lapNum ?? 0} · {onTrackPct}%
+              </span>
               {syncName ? <span className="text-amber-300">Sync {syncName}</span> : replaying ? <span className="text-sky-300">Replay</span> : null}
             </div>
           </div>
@@ -990,6 +1134,74 @@ export function MxForceStudio() {
             />
           )}
 
+          {widget || (!recording && !replaying) ? null : (
+            <div className="absolute inset-x-0 bottom-0 z-30 flex items-center gap-1 bg-black/55 px-2 py-1 backdrop-blur-sm">
+              <Button
+                size="xs"
+                variant="ghost"
+                className="h-6 px-1 text-white/80"
+                aria-label={showReplayBar ? "Hide progress" : "Show progress"}
+                onClick={() => {
+                  setShowReplayBar((on) => {
+                    const next = !on;
+                    try {
+                      localStorage.setItem("mxb-replay-bar", next ? "1" : "0");
+                    } catch {
+                      /* ignore */
+                    }
+                    return next;
+                  });
+                }}
+              >
+                {showReplayBar ? <EyeOff className="size-3" /> : <Eye className="size-3" />}
+              </Button>
+              {showReplayBar ? (
+                <>
+                  <div
+                    role="progressbar"
+                    aria-valuenow={Math.round(replayProgress * 100)}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    className={`relative h-1.5 flex-1 overflow-hidden rounded-full bg-white/15 ${replaying ? "cursor-pointer" : ""}`}
+                    onClick={(e) => {
+                      if (!replaying) return;
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      scrubReplay((e.clientX - rect.left) / Math.max(1, rect.width));
+                    }}
+                    onPointerDown={(e) => {
+                      if (!replaying) return;
+                      const bar = e.currentTarget;
+                      const move = (ev: PointerEvent) => {
+                        const rect = bar.getBoundingClientRect();
+                        scrubReplay((ev.clientX - rect.left) / Math.max(1, rect.width));
+                      };
+                      const up = () => {
+                        window.removeEventListener("pointermove", move);
+                        window.removeEventListener("pointerup", up);
+                      };
+                      window.addEventListener("pointermove", move);
+                      window.addEventListener("pointerup", up);
+                      move(e.nativeEvent);
+                    }}
+                  >
+                    <div
+                      className={`absolute inset-y-0 left-0 ${recording ? "bg-rose-400" : "bg-sky-400"}`}
+                      style={{ width: `${Math.min(100, Math.max(0, replayProgress * 100))}%` }}
+                    />
+                  </div>
+                  <span className="font-mono text-[9px] text-white/80 tabular-nums">
+                    {(replayElapsedMs / 1000).toFixed(1)}s
+                    {replaying && replayRef.current
+                      ? ` / ${(replayRef.current.durationMs / 1000).toFixed(1)}s`
+                      : recording
+                        ? " · rec"
+                        : ""}
+                  </span>
+                </>
+              ) : null}
+            </div>
+          )}
+
           {widget ? null : (
           <>
           <button
@@ -1010,11 +1222,19 @@ export function MxForceStudio() {
           </button>
 
           <div
-            className={`absolute inset-y-0 left-0 z-30 w-40 border-r border-white/10 bg-card/95 shadow-xl backdrop-blur-sm transition-transform ${
+            className={`absolute inset-y-0 left-0 z-30 flex w-40 flex-col border-r border-white/10 bg-card/95 shadow-xl backdrop-blur-sm transition-transform ${
               leftOpen ? "translate-x-0" : "-translate-x-full"
             }`}
           >
-            <InputsColumn telemetry={telemetry} padName={padName} pad={padHud} />
+            <InputsColumn
+              telemetry={telemetry}
+              padName={padName}
+              pad={padHud}
+              liveGame={usingLive}
+            />
+            <div className="max-h-[45%] overflow-y-auto border-t border-white/10 p-2">
+              <PadBindsPanel padId={padId} padName={padName} onSource={setBindSource} />
+            </div>
           </div>
           </>
           )}
@@ -1120,6 +1340,14 @@ export function MxForceStudio() {
                 onToggleAssembly={toggleAssembly}
                 onShowAll={showAllParts}
                 onStrip={stripParts}
+                revealing={revealing}
+                onReveal={startReveal}
+                lightsOn={lightsOn}
+                lightDim={lightDim}
+                lightTemp={lightTemp}
+                onLightsOn={setLightsOn}
+                onLightDim={setLightDim}
+                onLightTemp={setLightTemp}
                 riderOn={showRider}
                 onToggleRider={() => {
                   setShowRider((on) => {
@@ -1173,12 +1401,15 @@ function InputsColumn({
   telemetry,
   padName,
   pad,
+  liveGame,
 }: {
   telemetry: Telemetry;
   padName: string;
   pad: PadTrace;
+  liveGame: boolean;
 }) {
-  const usePad = pad.connected;
+  // Live MX Bikes telemetry is the truth for throttle / brakes / clutch / steer.
+  const usePad = pad.connected && !liveGame;
   const throttle = usePad ? pad.throttle : telemetry.throttle;
   const frontBrake = usePad ? pad.frontBrake : telemetry.frontBrake;
   const rearBrake = usePad ? pad.rearBrake : telemetry.rearBrake;
@@ -1188,10 +1419,12 @@ function InputsColumn({
   const leanT = usePad ? pad.rx : Math.min(1, Math.max(-1, telemetry.roll / 45));
   const sitT = usePad ? pad.sit : 0;
   return (
-    <aside className="flex h-full min-h-0 flex-col gap-1.5 px-2.5 py-2">
+    <aside className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto px-2.5 py-2">
       <div className="flex items-baseline justify-between gap-1">
         <p className="text-[10px] font-medium tracking-wide text-muted-foreground uppercase">Inputs</p>
-        <p className="truncate text-[9px] text-muted-foreground">{pad.connected ? padName || "Pad" : "Off"}</p>
+        <p className="truncate text-[9px] text-muted-foreground">
+          {liveGame ? "Game" : pad.connected ? padName || "Pad" : "Off"}
+        </p>
       </div>
       <InputBar label="Thr" value={throttle} fillClass="bg-emerald-400" />
       <InputBar label="F brk" value={frontBrake} fillClass="bg-rose-500" />

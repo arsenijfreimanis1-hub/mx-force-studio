@@ -1,10 +1,12 @@
 # Third-party 3D models
 
-## KTM 450 EXC
+## Honda CRF 450
 
-- File: `ktm-450-exc.glb`
-- Source: [KTM 450 EXC on Sketchfab](https://sketchfab.com/3d-models/ktm-450-exc-d4a99a39c0ff48378ba47af8f8b74dea)
-- Author: [Motocross 3D (@mx-3d)](https://sketchfab.com/mx-3d)
+- File: `honda-crf-450.glb`
+- Source: [(FREE) Honda CRF 450 on Sketchfab](https://sketchfab.com/3d-models/free-honda-crf-450-c80f0e732e844580af412958c9d67315)
+- Author: [Jacobdesigns](https://sketchfab.com/Jacobdesigns)
 - License: [CC Attribution](https://creativecommons.org/licenses/by/4.0/)
 
-Changes: grounded and centered in Force Studio; material meshes tagged as selectable parts. No geometry remesh.
+Changes: bike meshes only (armature baked, rider attach dropped). Parts named for the garage toggles. Rear fender shortened, mud flap halved, and filler sealed as hidden variants. Livery replaced in the studio with gloss Nardo plastics and a polished carbon frame.
+
+Rebuild with `node scripts/prepare-crf.mjs --write` from `free_honda_crf_450.glb`.

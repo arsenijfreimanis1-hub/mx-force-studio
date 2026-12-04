@@ -1,16 +1,14 @@
 /**
- * Sketchfab KTM 450 EXC by Motocross 3D (@mx-3d), CC BY.
- * Export is one mesh per material — those mesh groups are the selectable parts.
+ * Honda CRF 450 by Jacobdesigns, CC BY.
+ * The GLB is one named mesh group per part — see scripts/prepare-crf.mjs.
  */
 
-import { SPLIT_META, isSplitMaterial, splitIdsFor } from "./exc-split.ts";
-
-export const MODEL_URL = "/models/ktm-450-exc.glb?v=visual-pass-v10";
+export const MODEL_URL = "/models/honda-crf-450.glb?v=crf-4";
 
 export const MODEL_CREDIT = {
-  title: "KTM 450 EXC",
-  author: "Motocross 3D (@mx-3d)",
-  url: "https://sketchfab.com/3d-models/ktm-450-exc-d4a99a39c0ff48378ba47af8f8b74dea",
+  title: "Honda CRF 450",
+  author: "Jacobdesigns",
+  url: "https://sketchfab.com/3d-models/free-honda-crf-450-c80f0e732e844580af412958c9d67315",
   license: "CC Attribution",
   licenseUrl: "https://creativecommons.org/licenses/by/4.0/",
 } as const;
@@ -24,127 +22,116 @@ export const EXC_ASSEMBLIES = [
   "Brakes",
   "Drive",
   "Exhaust",
+  "Electronics",
   "Controls",
 ] as const;
 
+export type PartFinish =
+  | "nardo"
+  | "frame"
+  | "metal"
+  | "chrome"
+  | "rubber"
+  | "seat"
+  | "black"
+  | "exhaust"
+  | "spring"
+  | "chain";
+
 type PartMeta = {
   label: string;
-  assembly: string;
+  assembly: (typeof EXC_ASSEMBLIES)[number];
   material: string;
   spec: string;
+  finish: PartFinish;
+  steer: boolean;
 };
 
-/** Friendly names for Sketchfab material meshes. */
-export const MATERIAL_META: Record<string, PartMeta> = {
-  Glass: {
-    label: "Lens glass",
-    assembly: "Bodywork",
-    material: "Clear plastic / glass",
-    spec: "Headlight / indicator lens",
-  },
-  Orange_Plastics: {
-    label: "Orange plastics",
-    assembly: "Bodywork",
-    material: "Orange polypropylene",
-    spec: "Fenders, shrouds, and side panels",
-  },
-  Dark_Plastics: {
-    label: "Dark plastics",
-    assembly: "Bodywork",
-    material: "Black polypropylene",
-    spec: "Airbox covers, guards, and dark body panels",
-  },
-  Fuel_Tank: {
-    label: "Fuel tank",
-    assembly: "Bodywork",
-    material: "Polyethylene tank",
-    spec: "Fuel tank shell",
-  },
-  Black_Seat: {
-    label: "Seat",
-    assembly: "Bodywork",
-    material: "Seat foam and cover",
-    spec: "Rider seat",
-  },
-  Red_Reflector: {
-    label: "Reflector",
-    assembly: "Bodywork",
-    material: "Red reflector",
-    spec: "Rear reflector",
-  },
-  Radiator: {
-    label: "Radiators",
-    assembly: "Cooling",
-    material: "Aluminum radiator",
-    spec: "Cooling cores beside the frame",
-  },
-  Tyres: {
-    label: "Tires",
-    assembly: "Wheels",
-    material: "Rubber",
-    spec: "Front and rear knobby tires",
-  },
-  Rims: {
-    label: "Rims and spokes",
-    assembly: "Wheels",
-    material: "Aluminum rim",
-    spec: "Wheels, hubs, and spokes",
-  },
-  Orange_Metal: {
-    label: "Frame",
+export const CRF_PARTS: Record<string, PartMeta> = {
+  front_fender: { label: "Front fender", assembly: "Bodywork", material: "Gloss Nardo", spec: "Front fender", finish: "nardo", steer: true },
+  rear_fender: { label: "Rear fender", assembly: "Bodywork", material: "Gloss Nardo", spec: "Rear fender", finish: "nardo", steer: false },
+  shroud_l: { label: "Left shroud", assembly: "Bodywork", material: "Gloss Nardo", spec: "Left radiator shroud", finish: "nardo", steer: false },
+  shroud_r: { label: "Right shroud", assembly: "Bodywork", material: "Gloss Nardo", spec: "Right radiator shroud", finish: "nardo", steer: false },
+  front_plate: { label: "Front number plate", assembly: "Bodywork", material: "Gloss Nardo", spec: "Front number plate", finish: "nardo", steer: true },
+  number_l: { label: "Left number plate", assembly: "Bodywork", material: "Gloss Nardo", spec: "Left side number plate", finish: "nardo", steer: false },
+  number_r: { label: "Right number plate", assembly: "Bodywork", material: "Gloss Nardo", spec: "Right side number plate", finish: "nardo", steer: false },
+  side_panel_l: { label: "Left side panel", assembly: "Bodywork", material: "Black plastic", spec: "Left side panel", finish: "black", steer: false },
+  side_panel_r: { label: "Right side panel", assembly: "Bodywork", material: "Black plastic", spec: "Right side panel", finish: "black", steer: false },
+  fuel_tank: { label: "Fuel tank", assembly: "Bodywork", material: "Gloss Nardo", spec: "Fuel tank shell", finish: "nardo", steer: false },
+  fuel_cap: { label: "Fuel cap", assembly: "Bodywork", material: "Gloss Nardo", spec: "Filler cap", finish: "nardo", steer: false },
+  seat: { label: "Seat", assembly: "Bodywork", material: "Seat cover", spec: "Rider seat", finish: "seat", steer: false },
+  airbox: { label: "Airbox", assembly: "Bodywork", material: "Black plastic", spec: "Airbox", finish: "black", steer: false },
+  bash_guard: { label: "Bash guard", assembly: "Bodywork", material: "Black plastic", spec: "Skid plate", finish: "black", steer: false },
+  mud_flap: { label: "Mud flap", assembly: "Bodywork", material: "Black plastic", spec: "Rear mud flap", finish: "black", steer: false },
+  frame_main: { label: "Main frame", assembly: "Chassis", material: "Frame", spec: "Main chassis spars", finish: "frame", steer: false },
+  subframe: { label: "Subframe", assembly: "Chassis", material: "Frame", spec: "Rear subframe", finish: "frame", steer: false },
+  steering_head: { label: "Steering head", assembly: "Chassis", material: "Frame", spec: "Head tube", finish: "frame", steer: false },
+  motor_mounts: { label: "Motor mounts", assembly: "Chassis", material: "Frame", spec: "Engine mounts", finish: "frame", steer: false },
+  frame_bolts: { label: "Frame bolts", assembly: "Chassis", material: "Steel", spec: "Frame fasteners", finish: "metal", steer: false },
+  radiator_l: { label: "Left radiator", assembly: "Cooling", material: "Aluminum", spec: "Left radiator", finish: "metal", steer: false },
+  radiator_r: { label: "Right radiator", assembly: "Cooling", material: "Aluminum", spec: "Right radiator", finish: "metal", steer: false },
+  radiator_hose: { label: "Radiator hoses", assembly: "Cooling", material: "Rubber hose", spec: "Coolant hoses", finish: "black", steer: false },
+  fork_l: { label: "Left fork", assembly: "Suspension", material: "Fork tube", spec: "Left upper fork", finish: "metal", steer: true },
+  fork_r: { label: "Right fork", assembly: "Suspension", material: "Fork tube", spec: "Right upper fork", finish: "metal", steer: true },
+  fork_lower_l: { label: "Left fork lower", assembly: "Suspension", material: "Fork slider", spec: "Left lower fork", finish: "metal", steer: true },
+  fork_lower_r: { label: "Right fork lower", assembly: "Suspension", material: "Fork slider", spec: "Right lower fork", finish: "metal", steer: true },
+  fork_lug_l: { label: "Left fork lug", assembly: "Suspension", material: "Fork lug", spec: "Left axle lug", finish: "metal", steer: true },
+  fork_lug_r: { label: "Right fork lug", assembly: "Suspension", material: "Fork lug", spec: "Right axle lug", finish: "metal", steer: true },
+  fork_guard_l: { label: "Left fork guard", assembly: "Suspension", material: "Gloss Nardo", spec: "Left fork guard", finish: "nardo", steer: true },
+  fork_guard_r: { label: "Right fork guard", assembly: "Suspension", material: "Gloss Nardo", spec: "Right fork guard", finish: "nardo", steer: true },
+  triple_clamp: { label: "Triple clamp", assembly: "Suspension", material: "Carbon", spec: "Upper triple clamp", finish: "frame", steer: true },
+  lower_clamp: { label: "Lower clamp", assembly: "Suspension", material: "Carbon", spec: "Lower triple clamp", finish: "frame", steer: true },
+  swingarm: { label: "Swingarm", assembly: "Suspension", material: "Aluminum", spec: "Rear swingarm", finish: "metal", steer: false },
+  chain_slider: { label: "Chain slider", assembly: "Suspension", material: "Plastic", spec: "Swingarm slider", finish: "black", steer: false },
+  linkage: { label: "Linkage", assembly: "Suspension", material: "Steel", spec: "Shock linkage", finish: "metal", steer: false },
+  rear_shock: { label: "Rear shock", assembly: "Suspension", material: "Shock body", spec: "Rear shock", finish: "metal", steer: false },
+  shock_spring: { label: "Shock spring", assembly: "Suspension", material: "Spring steel", spec: "Rear spring", finish: "spring", steer: false },
+  tyre_front: { label: "Front tire", assembly: "Wheels", material: "Rubber", spec: "Front tire", finish: "rubber", steer: true },
+  tyre_rear: { label: "Rear tire", assembly: "Wheels", material: "Rubber", spec: "Rear tire", finish: "rubber", steer: false },
+  wheel_front: { label: "Front wheel", assembly: "Wheels", material: "Aluminum", spec: "Front rim, spokes, and axle", finish: "chrome", steer: true },
+  wheel_rear: { label: "Rear wheel", assembly: "Wheels", material: "Aluminum", spec: "Rear rim, spokes, and axle", finish: "chrome", steer: false },
+  disc_front: { label: "Front brake disc", assembly: "Brakes", material: "Steel", spec: "Front disc", finish: "metal", steer: true },
+  disc_rear: { label: "Rear brake disc", assembly: "Brakes", material: "Steel", spec: "Rear disc", finish: "metal", steer: false },
+  caliper_front: { label: "Front caliper", assembly: "Brakes", material: "Metal", spec: "Front brake caliper", finish: "metal", steer: true },
+  caliper_rear: { label: "Rear caliper", assembly: "Brakes", material: "Metal", spec: "Rear brake caliper", finish: "metal", steer: false },
+  front_brake_line: { label: "Front brake line", assembly: "Brakes", material: "Hose", spec: "Front brake hose", finish: "black", steer: true },
+  rear_brake_line: { label: "Rear brake line", assembly: "Brakes", material: "Hose", spec: "Rear brake hose", finish: "black", steer: false },
+  chain: { label: "Chain", assembly: "Drive", material: "Steel chain", spec: "Drive chain", finish: "chain", steer: false },
+  sprocket_front: { label: "Front sprocket", assembly: "Drive", material: "Steel", spec: "Countershaft sprocket", finish: "chrome", steer: false },
+  sprocket_rear: { label: "Rear sprocket", assembly: "Drive", material: "Steel", spec: "Rear sprocket", finish: "chrome", steer: false },
+  exhaust: { label: "Exhaust", assembly: "Exhaust", material: "Exhaust", spec: "Silencer", finish: "exhaust", steer: false },
+  header: { label: "Header pipe", assembly: "Exhaust", material: "Exhaust", spec: "Header tube", finish: "exhaust", steer: false },
+  heat_shield: { label: "Heat shield", assembly: "Exhaust", material: "Exhaust", spec: "Heat shield", finish: "exhaust", steer: false },
+  exhaust_mount: { label: "Exhaust mounts", assembly: "Exhaust", material: "Steel", spec: "Header mounts", finish: "metal", steer: false },
+  engine: { label: "Engine", assembly: "Chassis", material: "Engine cases", spec: "Engine", finish: "metal", steer: false },
+  engine_cover: { label: "Engine covers", assembly: "Chassis", material: "Engine cases", spec: "Covers and side cases", finish: "metal", steer: false },
+  electronics: { label: "Electronics", assembly: "Electronics", material: "Plastic", spec: "Electrical box", finish: "black", steer: false },
+  handlebar: { label: "Handlebar", assembly: "Controls", material: "Aluminum", spec: "Handlebar", finish: "black", steer: true },
+  grip_l: { label: "Left grip", assembly: "Controls", material: "Rubber", spec: "Left grip", finish: "black", steer: true },
+  grip_r: { label: "Throttle grip", assembly: "Controls", material: "Rubber", spec: "Right grip, twists with the throttle", finish: "black", steer: true },
+  clutch_lever: { label: "Clutch lever", assembly: "Controls", material: "Metal", spec: "Left lever", finish: "black", steer: true },
+  brake_lever: { label: "Front brake lever", assembly: "Controls", material: "Metal", spec: "Right lever", finish: "black", steer: true },
+  bar_pad: { label: "Bar pad", assembly: "Controls", material: "Foam", spec: "Bar pad", finish: "black", steer: true },
+  clutch_perch: { label: "Clutch perch", assembly: "Controls", material: "Metal", spec: "Clutch perch", finish: "black", steer: true },
+  shift_lever: { label: "Gear shifter", assembly: "Controls", material: "Steel", spec: "OEM shift lever", finish: "metal", steer: false },
+  rear_brake_pedal: { label: "Rear brake pedal", assembly: "Controls", material: "Steel", spec: "OEM rear brake pedal", finish: "metal", steer: false },
+  footpegs: { label: "Footpegs", assembly: "Controls", material: "Steel", spec: "Footpeg bar", finish: "metal", steer: false },
+  engine_bay: {
+    label: "Engine bay",
     assembly: "Chassis",
-    material: "Powder-coated frame",
-    spec: "Main chassis spars",
-  },
-  Steel: {
-    label: "Engine and steel hardware",
-    assembly: "Chassis",
-    material: "Steel",
-    spec: "Engine cases, brackets, and steel fasteners",
-  },
-  Dull_Aluminium: {
-    label: "Dull aluminum",
-    assembly: "Chassis",
-    material: "Dull aluminum",
-    spec: "Cast and milled aluminum parts",
-  },
-  Shiny_Aluminium: {
-    label: "Shiny aluminum",
-    assembly: "Chassis",
-    material: "Polished aluminum",
-    spec: "Bright aluminum parts and fasteners",
-  },
-  Dark_Metal: {
-    label: "Engine / dark metal",
-    assembly: "Chassis",
-    material: "Dark coated metal",
-    spec: "Engine cases and dark metal housings",
-  },
-  Shock_Metal: {
-    label: "Shock and linkage",
-    assembly: "Suspension",
-    material: "Shock body metal",
-    spec: "Rear shock, spring and linkage metal",
-  },
-  Exhaust: {
-    label: "Exhaust",
-    assembly: "Exhaust",
-    material: "Exhaust steel / aluminum",
-    spec: "Header and silencer",
-  },
-  Chain: {
-    label: "Chain",
-    assembly: "Drive",
-    material: "Steel chain",
-    spec: "Drive chain",
-  },
-  Black: {
-    label: "Intake and black trim",
-    assembly: "Chassis",
-    material: "Black plastic / rubber",
-    spec: "Airbox, intake, and centre-chassis trim",
+    material: "Carbon",
+    spec: "Carbon shell in place of the engine",
+    finish: "frame",
+    steer: false,
   },
 };
+
+/** Built in the garage, not stored in the GLB. */
+export const RUNTIME_PART_IDS = ["engine_bay"] as const;
+
+export const ALL_PART_IDS = Object.keys(CRF_PARTS);
+
+export const STEER_PART_IDS = ALL_PART_IDS.filter((id) => CRF_PARTS[id].steer);
 
 export function slug(name: string) {
   return name
@@ -153,95 +140,62 @@ export function slug(name: string) {
     .replace(/^_|_$/g, "");
 }
 
-export function metaFor(name: string): PartMeta {
-  if (MATERIAL_META[name]) return MATERIAL_META[name];
-  return {
-    label: name.replace(/_/g, " "),
-    assembly: "Other",
-    material: name.replace(/_/g, " "),
-    spec: "Imported mesh group",
-  };
-}
-
-/**
- * Every id the panel can list: split materials contribute one id per shell
- * group, whole materials contribute their own slug.
- */
-export const ALL_PART_IDS = [
-  ...Object.keys(MATERIAL_META).flatMap((name) =>
-    isSplitMaterial(name) ? splitIdsFor(name) : [slug(name)],
-  ),
-  // Blender-named controls that are not produced by the material shell split.
-  ...Object.keys(SPLIT_META).filter(
-    (id) =>
-      !Object.keys(MATERIAL_META).some((name) =>
-        (isSplitMaterial(name) ? splitIdsFor(name) : [slug(name)]).includes(id),
-      ),
-  ),
-];
-
-/** Which material a part id came from, so debranding and specs still resolve. */
-const PART_SOURCE: Record<string, string> = Object.fromEntries(
-  Object.keys(MATERIAL_META).flatMap((name) =>
-    (isSplitMaterial(name) ? splitIdsFor(name) : [slug(name)]).map((id) => [id, name]),
-  ),
-);
-
-/** Label / assembly / spec for one toggleable part id. */
 export function partMeta(id: string): PartMeta {
-  const source = PART_SOURCE[id];
-  const base = source ? metaFor(source) : null;
-  const split = SPLIT_META[id];
-  if (split) {
-    return {
-      label: split.label,
-      assembly: split.assembly,
-      material: base?.material ?? "Imported mesh group",
-      spec: base?.spec ?? "Imported mesh group",
-    };
-  }
-  if (base) return base;
+  const known = CRF_PARTS[id];
+  if (known) return known;
   return {
     label: id.replace(/_/g, " "),
-    assembly: "Other",
-    material: "Imported mesh group",
+    assembly: "Chassis",
+    material: "Imported mesh",
     spec: "Imported mesh group",
+    finish: "metal",
+    steer: false,
   };
 }
 
 /**
- * Parts kept on for the stripped sim bike: frame, seat, plastics, and bars.
- * Fork guards and the front fender's neighbours stay off because the fork
- * itself is off — a floating guard reads as a bug, not a stripped bike.
+ * What the cradle shows before anyone presses Reveal: carbon frame, Nardo
+ * plastics, bars, and the upper forks. Wheels and the motor stay off so the
+ * chassis can sit in the jaws.
  */
 export const DEFAULT_VISIBLE_PARTS = [
   "frame_main",
   "subframe",
-  "black_seat",
+  "steering_head",
+  "motor_mounts",
+  "frame_bolts",
+  "seat",
   "fuel_tank",
+  "fuel_cap",
   "front_fender",
   "rear_fender",
   "shroud_l",
   "shroud_r",
+  "front_plate",
+  "number_l",
+  "number_r",
   "side_panel_l",
   "side_panel_r",
-  "rear_cover",
-  "front_plate",
+  "airbox",
+  "bash_guard",
+  "mud_flap",
   "handlebar",
   "grip_l",
   "grip_r",
-  "bar_controls",
-  "handguard_l",
-  "handguard_r",
+  "clutch_lever",
+  "brake_lever",
+  "bar_pad",
+  "clutch_perch",
+  "shift_lever",
+  "rear_brake_pedal",
   "fork_l",
   "fork_r",
+  "fork_guard_l",
+  "fork_guard_r",
   "triple_clamp",
   "lower_clamp",
   "footpegs",
-  "clutch_lever",
-  "brake_lever",
-  "shift_lever",
-  "rear_brake_pedal",
+  "engine_bay",
 ] as const;
 
 export const DEFAULT_HIDDEN_PARTS = ALL_PART_IDS.filter(
@@ -250,8 +204,7 @@ export const DEFAULT_HIDDEN_PARTS = ALL_PART_IDS.filter(
 
 /**
  * Whole-chassis squat from fork/shock length.
- * The Sketchfab GLB is already in a static-sag pose with no separable fork/swingarm,
- * so motion is the delta from rest — not from full extension.
+ * The GLB is a static-sag pose, so motion is the delta from rest.
  */
 export function chassisSquat(frontLengthM: number, rearLengthM: number, engaged: boolean) {
   const restFront = 0.205;
@@ -277,8 +230,8 @@ export function parseHiddenParts(raw: string | null): string[] {
   }
 }
 
-/** Bump the key when the default stripped set changes so old full-bike prefs do not stick. */
-export const HIDDEN_PARTS_KEY = "mxb-exc-parts-hidden-v10";
+/** Bump the key when the part ids change so a saved KTM list cannot hide the CRF. */
+export const HIDDEN_PARTS_KEY = "mxb-exc-parts-hidden-v12";
 
 export function loadHiddenParts(): string[] {
   if (typeof localStorage === "undefined") return [...DEFAULT_HIDDEN_PARTS];

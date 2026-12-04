@@ -36,10 +36,12 @@ const ORBIT_TARGET = new THREE.Vector3(0, PLATFORM_HOME_Y + 0.85, 0);
 function GarageOrbit({
   pov,
   inspect,
+  revealing,
   orbitCam,
 }: {
   pov: boolean;
   inspect: boolean;
+  revealing: boolean;
   orbitCam: MutableRefObject<THREE.PerspectiveCamera | null>;
 }) {
   const controls = useRef<OrbitControlsImpl>(null);
@@ -92,9 +94,9 @@ function GarageOrbit({
         ref={controls}
         makeDefault={!pov}
         enabled={!pov}
-        enablePan={inspect && !pov}
-        enableZoom={!pov}
-        enableRotate={inspect && !pov}
+        enablePan={inspect && !pov && !revealing}
+        enableZoom={!pov && !revealing}
+        enableRotate={inspect && !pov && !revealing}
         maxPolarAngle={Math.PI / 2 + 0.28}
         minDistance={1.35}
         maxDistance={16}
@@ -126,6 +128,13 @@ function StudioScene(props: {
   hiddenParts: string[];
   showRider: boolean;
   onParts: (parts: ExcPartInfo[]) => void;
+  revealing: boolean;
+  revealStartRef: MutableRefObject<number>;
+  trimmed: boolean;
+  onRevealDone: (hidden: string[]) => void;
+  lightsOn: boolean;
+  lightDim: number;
+  lightTemp: number;
 }) {
   const orbitCam = useRef<THREE.PerspectiveCamera>(null);
   const {
@@ -150,13 +159,20 @@ function StudioScene(props: {
     hiddenParts,
     showRider,
     onParts,
+    revealing,
+    revealStartRef,
+    trimmed,
+    onRevealDone,
+    lightsOn,
+    lightDim,
+    lightTemp,
   } = props;
   return (
     <>
       <color attach="background" args={["#100d0b"]} />
       <fog attach="fog" args={pov ? ["#100d0b", 7, 22] : ["#100d0b", 10, 28]} />
       <SkyDome />
-      <GarageOrbit pov={pov} inspect={inspect} orbitCam={orbitCam} />
+      <GarageOrbit pov={pov} inspect={inspect} revealing={revealing} orbitCam={orbitCam} />
       <ambientLight intensity={0.35} />
       <directionalLight
         position={[3, 6, 3]}
@@ -211,7 +227,7 @@ function StudioScene(props: {
         />
         <WorldMotionCues showLabels={showPadLabels} />
         <PovLandmarks />
-        <MotionPedestal poseRef={poseRef} travelRef={travelRef} />
+        {revealing ? null : <MotionPedestal poseRef={poseRef} travelRef={travelRef} />}
         <ChassisRig
           poseRef={poseRef}
           telemetryRef={telemetryRef}
@@ -243,6 +259,13 @@ function StudioScene(props: {
             showRider={showRider}
             pov={pov}
             onParts={onParts}
+            revealing={revealing}
+            revealStartRef={revealStartRef}
+            trimmed={trimmed}
+            onRevealDone={onRevealDone}
+            lightsOn={lightsOn}
+            lightDim={lightDim}
+            lightTemp={lightTemp}
           />
           {hideForces ? null : <ForceArrows forcesRef={forcesRef} hiddenRef={hiddenRef} />}
         </ChassisRig>
@@ -273,6 +296,13 @@ export function BikeCanvas({
   hiddenParts,
   showRider,
   onParts,
+  revealing,
+  revealStartRef,
+  trimmed,
+  onRevealDone,
+  lightsOn,
+  lightDim,
+  lightTemp,
 }: {
   telemetryRef: MutableRefObject<Telemetry>;
   hideForces: boolean;
@@ -295,12 +325,19 @@ export function BikeCanvas({
   hiddenParts: string[];
   showRider: boolean;
   onParts: (parts: ExcPartInfo[]) => void;
+  revealing: boolean;
+  revealStartRef: MutableRefObject<number>;
+  trimmed: boolean;
+  onRevealDone: (hidden: string[]) => void;
+  lightsOn: boolean;
+  lightDim: number;
+  lightTemp: number;
 }) {
   return (
     <Canvas
       shadows="percentage"
       dpr={[1, 2]}
-      frameloop={driving ? "always" : "demand"}
+      frameloop={driving || revealing ? "always" : "demand"}
       gl={{ antialias: true, powerPreference: "high-performance" }}
       onCreated={({ invalidate }) => invalidate()}
     >
@@ -326,6 +363,13 @@ export function BikeCanvas({
         hiddenParts={hiddenParts}
         showRider={showRider}
         onParts={onParts}
+        revealing={revealing}
+        revealStartRef={revealStartRef}
+        trimmed={trimmed}
+        onRevealDone={onRevealDone}
+        lightsOn={lightsOn}
+        lightDim={lightDim}
+        lightTemp={lightTemp}
       />
     </Canvas>
   );

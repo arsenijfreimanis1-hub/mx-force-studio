@@ -277,6 +277,7 @@ export function ingestLivePacket(body: {
   event?: Partial<BikeEvent>;
   session?: Partial<SessionInfo>;
   telemetry?: Telemetry;
+  seq?: number;
 }): LivePacket {
   const prev = g.__mxbLivePacket;
   const state = body.state ?? 2;
@@ -295,6 +296,7 @@ export function ingestLivePacket(body: {
     session: defaultSession({ ...prev?.session, ...body.session }),
     telemetry: normalizeTelemetry((body.telemetry ?? prev?.telemetry ?? ({} as Telemetry)) as Telemetry, prev?.telemetry),
     receivedAt: Date.now(),
+    seq: Number.isFinite(body.seq) ? body.seq : prev?.seq,
   };
   g.__mxbLivePacket = packet;
   for (const listener of listeners()) {

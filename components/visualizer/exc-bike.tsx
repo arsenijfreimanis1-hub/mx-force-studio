@@ -1,7 +1,7 @@
 "use client";
 
 import { Suspense, memo, useEffect, useLayoutEffect, useMemo, useRef } from "react";
-import type { MutableRefObject } from "react";
+import type { MutableRefObject, ReactNode } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
 import { useGLTF } from "@react-three/drei";
 import * as THREE from "three";
@@ -10,10 +10,16 @@ import { FrameCradles, MotionDeck } from "@/components/visualizer/motion-deck";
 import { CRADLE_PAD_Y, RUBBER_CRUSH } from "@/lib/mxb/exc-mount";
 import { MxRider } from "@/components/visualizer/mx-rider";
 import { FRAME_CENTER_Y } from "@/components/visualizer/motocross-bike";
-import { EXC_ASSEMBLIES, MODEL_URL, chassisSquat, partMeta, slug } from "@/lib/mxb/exc-parts";
-import { isSplitMaterial, partBox, regionFor } from "@/lib/mxb/exc-split";
 import { garageTextures } from "@/components/visualizer/garage-textures";
-import { NARDO, NARDO_DARK } from "@/lib/mxb/finish";
+import {
+  EXC_ASSEMBLIES,
+  MODEL_URL,
+  STEER_PART_IDS,
+  chassisSquat,
+  partMeta,
+} from "@/lib/mxb/exc-parts";
+import { NARDO } from "@/lib/mxb/finish";
+import { frameAt } from "@/lib/mxb/reveal";
 import type { Telemetry } from "@/lib/mxb/types";
 import type { FrameTravel, Pose6 } from "@/lib/mxb/motion";
 
@@ -28,6 +34,10 @@ type RigPart = ExcPartInfo & { objects: THREE.Object3D[] };
 type ExcRig = {
   root: THREE.Object3D;
   parts: RigPart[];
+  seals: THREE.Object3D[];
+  chain: THREE.Object3D[];
+  frameMat: THREE.MeshPhysicalMaterial | null;
+  carbonMix: { value: number };
   steer: THREE.Group;
   /** Yaw that squares the bars to the bike at plugin steer 0. */
   restYaw: number;
@@ -35,496 +45,498 @@ type ExcRig = {
   frontBrake: THREE.Group;
   rearBrake: THREE.Group;
   shifter: THREE.Group;
+  throttle: THREE.Group;
+  tubes: { id: string; group: THREE.Group }[];
+  bulbs: { mat: THREE.MeshStandardMaterial; light: THREE.PointLight; mesh: THREE.Mesh }[];
 };
 
-function materialName(mesh: THREE.Mesh): string {
-  const mat = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
-  return (mat && "name" in mat && mat.name) || mesh.name || "Part";
-}
+const TRIM_SWAP = new Set(["rear_fender", "mud_flap"]);
 
-/** Strip baked logos and repaint the shell: Nardo grey where it was orange, carbon where it was black. */
-function debrandMaterials(root: THREE.Object3D) {
-  const carbon = typeof document === "undefined" ? null : garageTextures().carbon;
-  const nardo = new Set(["Orange_Plastics", "Fuel_Tank"]);
-  const carbonNames = new Set(["Dark_Plastics", "Black", "Dark_Metal"]);
-  const done = new Set<THREE.Material>();
+function applyFinishes(root: THREE.Object3D, carbonMix: { value: number }) {
+  const textures = typeof document === "undefined" ? null : garageTextures();
+  const nardo = new THREE.MeshPhysicalMaterial({
+    color: NARDO,
+    metalness: 0.08,
+    roughness: 0.16,
+    clearcoat: 0.92,
+    clearcoatRoughness: 0.07,
+    side: THREE.DoubleSide,
+  });
+  const black = new THREE.MeshStandardMaterial({
+    color: "#141414",
+    metalness: 0.06,
+    roughness: 0.42,
+    side: THREE.DoubleSide,
+  });
+  const metal = new THREE.MeshStandardMaterial({
+    color: "#8d8a86",
+    metalness: 0.78,
+    roughness: 0.38,
+    side: THREE.DoubleSide,
+  });
+  const chrome = new THREE.MeshStandardMaterial({
+    color: "#c5c8cc",
+    metalness: 1,
+    roughness: 0.16,
+    side: THREE.DoubleSide,
+  });
+  const rubber = new THREE.MeshStandardMaterial({
+    color: "#141414",
+    metalness: 0,
+    roughness: 0.96,
+    side: THREE.DoubleSide,
+  });
+  const seat = new THREE.MeshStandardMaterial({
+    color: "#101010",
+    metalness: 0.02,
+    roughness: 0.9,
+    side: THREE.DoubleSide,
+  });
+  const exhaust = new THREE.MeshStandardMaterial({
+    color: "#8a5a3c",
+    metalness: 0.72,
+    roughness: 0.32,
+    side: THREE.DoubleSide,
+  });
+  const spring = new THREE.MeshStandardMaterial({
+    color: "#9a2c24",
+    metalness: 0.55,
+    roughness: 0.38,
+    side: THREE.DoubleSide,
+  });
+  const chain = new THREE.MeshStandardMaterial({
+    color: "#2a2a2e",
+    metalness: 0.82,
+    roughness: 0.36,
+    side: THREE.DoubleSide,
+  });
+  const grip = new THREE.MeshStandardMaterial({
+    color: "#ffffff",
+    map: textures?.grip ?? null,
+    roughness: 0.94,
+    metalness: 0,
+    side: THREE.DoubleSide,
+  });
+  grip.customProgramCacheKey = () => "crf-grip-waffle";
+  grip.onBeforeCompile = (shader) => {
+    shader.uniforms.gripScale = { value: 6 };
+    shader.vertexShader = shader.vertexShader
+      .replace("#include <common>", "varying vec3 vGripPos;\nvarying vec3 vGripNormal;\n#include <common>")
+      .replace(
+        "#include <begin_vertex>",
+        "#include <begin_vertex>\n\tvGripPos = position;\n\tvGripNormal = normalize(normal);",
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        "#include <common>",
+        "uniform float gripScale;\nvarying vec3 vGripPos;\nvarying vec3 vGripNormal;\n#include <common>",
+      )
+      .replace(
+        "#include <map_fragment>",
+        `vec3 gripBlend = abs(normalize(vGripNormal));
+        gripBlend = pow(gripBlend, vec3(4.0));
+        gripBlend /= gripBlend.x + gripBlend.y + gripBlend.z;
+        vec3 gripP = vGripPos * gripScale;
+        vec4 sampledDiffuseColor = texture2D(map, gripP.yz) * gripBlend.x
+          + texture2D(map, gripP.xz) * gripBlend.y
+          + texture2D(map, gripP.xy) * gripBlend.z;
+        diffuseColor *= sampledDiffuseColor;`,
+      );
+  };
+  const frame = new THREE.MeshPhysicalMaterial({
+    color: "#8a8784",
+    map: textures?.polishedCarbon ?? null,
+    metalness: 0.84,
+    roughness: 0.36,
+    clearcoat: 1,
+    clearcoatRoughness: 0.06,
+    envMapIntensity: 1.35,
+    side: THREE.DoubleSide,
+  });
+  frame.customProgramCacheKey = () => "crf-frame-carbon-triplanar";
+  frame.onBeforeCompile = (shader) => {
+    shader.uniforms.carbonMix = carbonMix;
+    shader.uniforms.carbonScale = { value: 70 };
+    shader.vertexShader = shader.vertexShader
+      .replace("#include <common>", "varying vec3 vCarbonPos;\nvarying vec3 vCarbonNormal;\n#include <common>")
+      .replace(
+        "#include <beginnormal_vertex>",
+        "#include <beginnormal_vertex>\n\tvCarbonNormal = normalize(mat3(modelMatrix) * objectNormal);",
+      )
+      .replace(
+        "#include <project_vertex>",
+        "#include <project_vertex>\n\tvCarbonPos = (modelMatrix * vec4(transformed, 1.0)).xyz;",
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        "#include <common>",
+        "uniform float carbonMix;\nuniform float carbonScale;\nvarying vec3 vCarbonPos;\nvarying vec3 vCarbonNormal;\n#include <common>",
+      )
+      .replace(
+        "#include <map_fragment>",
+        `vec3 carbonBlend = abs(normalize(vCarbonNormal));
+        carbonBlend = pow(carbonBlend, vec3(4.0));
+        carbonBlend /= carbonBlend.x + carbonBlend.y + carbonBlend.z;
+        vec3 carbonP = vCarbonPos * carbonScale;
+        vec4 sampledDiffuseColor = texture2D(map, carbonP.yz) * carbonBlend.x
+          + texture2D(map, carbonP.xz) * carbonBlend.y
+          + texture2D(map, carbonP.xy) * carbonBlend.z;
+        sampledDiffuseColor = mix(vec4(1.0), sampledDiffuseColor, carbonMix);
+        diffuseColor *= sampledDiffuseColor;`,
+      );
+  };
+
+  const byFinish = {
+    nardo,
+    frame,
+    metal,
+    chrome,
+    rubber,
+    seat,
+    black,
+    exhaust,
+    spring,
+    chain,
+  };
+
   root.traverse((object) => {
     const mesh = object as THREE.Mesh;
     if (!mesh.isMesh) return;
-    const list = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-    for (const mat of list) {
-      if (!(mat instanceof THREE.MeshStandardMaterial)) continue;
-      if (done.has(mat)) continue;
-      done.add(mat);
-      if (mat.emissiveMap) {
-        mat.emissiveMap.dispose();
-        mat.emissiveMap = null;
-        mat.emissive.set("#000000");
-      }
-      if (nardo.has(mat.name) || mat.name === "Orange_Metal") {
-        if (mat.map) {
-          mat.map.dispose();
-          mat.map = null;
-        }
-        mat.color.set(mat.name === "Orange_Metal" ? NARDO_DARK : NARDO);
-        mat.metalness = mat.name === "Orange_Metal" ? 0.18 : 0.04;
-        mat.roughness = mat.name === "Orange_Metal" ? 0.72 : 0.9;
-      } else if (carbonNames.has(mat.name)) {
-        if (mat.map && mat.map !== carbon) mat.map.dispose();
-        mat.map = carbon;
-        mat.color.set("#1a1a1a");
-        mat.metalness = 0.22;
-        mat.roughness = 0.62;
-      } else if (mat.name === "Black_Seat") {
-        if (mat.map) {
-          mat.map.dispose();
-          mat.map = null;
-        }
-        mat.color.set("#121212");
-        mat.metalness = 0.02;
-        mat.roughness = 0.92;
-      } else if (mat.name === "Front_Plate") {
-        if (mat.map) {
-          mat.map.dispose();
-          mat.map = null;
-        }
-        mat.color.set(NARDO);
-        mat.metalness = 0.04;
-        mat.roughness = 0.9;
-        mat.side = THREE.DoubleSide;
-      }
-      mat.needsUpdate = true;
+    const id = String(mesh.userData.partId || "");
+    if (id === "grip_l" || id === "grip_r") {
+      mesh.material = grip;
+      return;
     }
+    const finish = mesh.userData.finish as keyof typeof byFinish | undefined;
+    mesh.material = byFinish[finish ?? "metal"];
   });
+  return frame;
 }
 
-/** Triangle corner → source vertex index, indexed or not. */
-function cornerIndex(index: THREE.BufferAttribute | null, tri: number, corner: number) {
-  return index ? index.getX(tri * 3 + corner) : tri * 3 + corner;
+function paintFrame(mat: THREE.MeshPhysicalMaterial, mix: number) {
+  const steel = new THREE.Color("#8a8784");
+  const coated = new THREE.Color("#e6e6e6");
+  mat.color.copy(steel).lerp(coated, mix);
+  mat.metalness = THREE.MathUtils.lerp(0.86, 0.22, mix);
+  mat.roughness = THREE.MathUtils.lerp(0.34, 0.45, mix);
+  mat.clearcoat = mix;
+  mat.clearcoatRoughness = 0.06;
 }
 
-/**
- * Group a mesh's triangles into connected shells. Vertices are welded on a
- * quantized position so shells that share a seam but not an index still join.
- */
-function shellsOf(geo: THREE.BufferGeometry): number[][] {
-  const pos = geo.getAttribute("position");
-  const index = geo.getIndex();
-  const triCount = index ? index.count / 3 : pos.count / 3;
-
-  const weld = new Map<string, number>();
-  const rep = new Int32Array(pos.count);
-  for (let i = 0; i < pos.count; i++) {
-    const key = `${Math.round(pos.getX(i) * 2000)},${Math.round(pos.getY(i) * 2000)},${Math.round(
-      pos.getZ(i) * 2000,
-    )}`;
-    const seen = weld.get(key);
-    if (seen === undefined) weld.set(key, i);
-    rep[i] = seen === undefined ? i : seen;
-  }
-
-  const parent = new Int32Array(pos.count);
-  for (let i = 0; i < parent.length; i++) parent[i] = i;
-  const find = (a: number) => {
-    let node = a;
-    while (parent[node] !== node) {
-      parent[node] = parent[parent[node]];
-      node = parent[node];
-    }
-    return node;
-  };
-  const union = (a: number, b: number) => {
-    const ra = find(a);
-    const rb = find(b);
-    if (ra !== rb) parent[rb] = ra;
-  };
-
-  for (let t = 0; t < triCount; t++) {
-    const a = rep[cornerIndex(index, t, 0)];
-    const b = rep[cornerIndex(index, t, 1)];
-    const c = rep[cornerIndex(index, t, 2)];
-    union(a, b);
-    union(b, c);
-  }
-
-  const groups = new Map<number, number[]>();
-  for (let t = 0; t < triCount; t++) {
-    const root = find(rep[cornerIndex(index, t, 0)]);
-    const list = groups.get(root);
-    if (list) list.push(t);
-    else groups.set(root, [t]);
-  }
-  return [...groups.values()];
-}
-
-/** Rebuild one geometry from a triangle subset, keeping every attribute. */
-function geometryFromTriangles(geo: THREE.BufferGeometry, tris: number[]): THREE.BufferGeometry {
-  const index = geo.getIndex();
-  const out = new THREE.BufferGeometry();
-  for (const [name, attr] of Object.entries(geo.attributes)) {
-    const source = attr as THREE.BufferAttribute;
-    const items = source.itemSize;
-    const array = new Float32Array(tris.length * 3 * items);
-    let write = 0;
-    for (const t of tris) {
-      for (let c = 0; c < 3; c++) {
-        const v = cornerIndex(index, t, c);
-        for (let k = 0; k < items; k++) array[write++] = source.array[v * items + k] as number;
-      }
-    }
-    out.setAttribute(name, new THREE.BufferAttribute(array, items, source.normalized));
-  }
-  out.computeBoundingSphere();
-  return out;
-}
-
-/**
- * Replace each one-mesh-per-material group with one mesh per named shell
- * region, so the panel can hide a single fender instead of all plastics.
- */
-function splitMeshesByRegion(meshes: THREE.Mesh[]): { id: string; object: THREE.Object3D }[] {
-  const out: { id: string; object: THREE.Object3D }[] = [];
-  const box = new THREE.Box3();
-  const point = new THREE.Vector3();
-
-  for (const mesh of meshes) {
-    const name = materialName(mesh);
-    const parent = mesh.parent;
-    if (!isSplitMaterial(name) || !parent) {
-      out.push({ id: slug(name), object: mesh });
-      continue;
-    }
-
-    const geo = mesh.geometry;
-    const pos = geo.getAttribute("position");
-    const index = geo.getIndex();
-    const byRegion = new Map<string, number[]>();
-
-    for (const shell of shellsOf(geo)) {
-      box.makeEmpty();
-      for (const t of shell) {
-        for (let c = 0; c < 3; c++) {
-          const v = cornerIndex(index, t, c);
-          point.set(pos.getX(v), pos.getY(v), pos.getZ(v)).applyMatrix4(mesh.matrixWorld);
-          box.expandByPoint(point);
-        }
-      }
-      const region =
-        regionFor(
-          name,
-          partBox(
-            { x: box.min.x, y: box.min.y, z: box.min.z },
-            { x: box.max.x, y: box.max.y, z: box.max.z },
-          ),
-        ) ?? slug(name);
-      const list = byRegion.get(region);
-      if (list) list.push(...shell);
-      else byRegion.set(region, [...shell]);
-    }
-
-    for (const [region, tris] of byRegion) {
-      const sub = new THREE.Mesh(geometryFromTriangles(geo, tris), mesh.material);
-      sub.name = `${mesh.name || name}_${region}`;
-      sub.position.copy(mesh.position);
-      sub.quaternion.copy(mesh.quaternion);
-      sub.scale.copy(mesh.scale);
-      parent.add(sub);
-      out.push({ id: region, object: sub });
-    }
-    parent.remove(mesh);
-    geo.dispose();
-  }
-
-  return out;
-}
-
-const STEER_PARTS = [
-  "handlebar",
-  "grip_l",
-  "grip_r",
-  "bar_controls",
-  "handguard_l",
-  "handguard_r",
-  "bar_mounts",
-  "triple_clamp",
-  "lower_clamp",
-];
-const NAMED_CONTROLS = ["clutch_lever", "brake_lever", "shift_lever", "rear_brake_pedal"] as const;
-
-function carbonMetal() {
-  const map = typeof document === "undefined" ? null : garageTextures().carbon;
-  return new THREE.MeshStandardMaterial({
-    color: "#1a1a1a",
-    map,
-    metalness: 0.22,
-    roughness: 0.62,
-  });
-}
-
-/** Procedural blade used only when the Blender-named mesh is missing. */
-function hingeLever() {
-  const group = new THREE.Group();
-  const mat = carbonMetal();
-  const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.0045, 0.0035, 0.1, 12), mat);
-  arm.geometry.translate(0, 0.05, 0.012);
-  arm.castShadow = true;
-  group.add(arm);
-  const perch = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.018, 10), mat);
-  perch.rotation.z = Math.PI / 2;
-  group.add(perch);
-  return group;
-}
-
-function findNamedMesh(root: THREE.Object3D, name: string): THREE.Object3D | null {
-  let found: THREE.Object3D | null = null;
+function rememberRest(root: THREE.Object3D) {
   root.traverse((object) => {
-    if (found) return;
-    if (object.name === name || object.name.startsWith(`${name}_`) || object.name.endsWith(name)) {
-      found = object;
-    }
+    if (!object.userData.partId) return;
+    object.userData.rest = object.position.clone();
+    object.userData.restQuat = object.quaternion.clone();
   });
-  return found;
 }
 
-/**
- * Wrap a mesh so rotation about the hinge origin animates it.
- * `axisInParent` becomes the hinge local +Z (the pull / kick axis).
- */
-function hingeAround(
-  object: THREE.Object3D,
-  parent: THREE.Object3D,
-  axisInParent?: THREE.Vector3,
-): THREE.Group {
-  parent.updateMatrixWorld(true);
-  object.updateMatrixWorld(true);
-  const box = new THREE.Box3().setFromObject(object);
-  const center = box.getCenter(new THREE.Vector3());
+function hingeAt(mesh: THREE.Mesh, pivotWorld: THREE.Vector3) {
+  const parent = mesh.parent;
+  if (!parent) return new THREE.Group();
   const hinge = new THREE.Group();
-  hinge.name = `${object.name}_hinge`;
+  hinge.name = `${mesh.name || "part"}_hinge`;
   parent.add(hinge);
-  hinge.position.copy(parent.worldToLocal(center.clone()));
-  if (axisInParent && axisInParent.lengthSq() > 1e-8) {
-    const z = axisInParent.clone().normalize();
-    const x = new THREE.Vector3(0, 1, 0).cross(z);
-    if (x.lengthSq() < 1e-6) x.set(1, 0, 0).cross(z);
-    x.normalize();
-    const y = new THREE.Vector3().crossVectors(z, x).normalize();
-    hinge.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, y, z));
-  }
+  parent.updateMatrixWorld(true);
+  hinge.position.copy(parent.worldToLocal(pivotWorld.clone()));
   hinge.updateMatrixWorld(true);
-  // attach keeps the mesh world pose while parenting under the oriented hinge.
-  hinge.attach(object);
-  if (axisInParent) hinge.userData.pull = "z";
+  hinge.attach(mesh);
   return hinge;
 }
 
-function mountControls(root: THREE.Object3D, byId: Map<string, RigPart>) {
+function inboardPoint(mesh: THREE.Mesh) {
+  mesh.updateWorldMatrix(true, false);
+  const box = new THREE.Box3().setFromObject(mesh);
+  const center = box.getCenter(new THREE.Vector3());
+  return box.clampPoint(new THREE.Vector3(0, center.y, center.z), new THREE.Vector3());
+}
+
+function firstMesh(byId: Map<string, RigPart>, id: string) {
+  const mesh = byId.get(id)?.objects.find((object): object is THREE.Mesh => (object as THREE.Mesh).isMesh);
+  return mesh ?? null;
+}
+
+function worldCenter(objects: THREE.Object3D[]) {
+  const box = new THREE.Box3();
+  for (const object of objects) box.expandByObject(object);
+  return box.isEmpty() ? null : box.getCenter(new THREE.Vector3());
+}
+
+function partCenter(byId: Map<string, RigPart>, ids: string[]) {
+  return worldCenter(ids.flatMap((id) => byId.get(id)?.objects ?? []));
+}
+
+function nearestVertex(mesh: THREE.Mesh, target: THREE.Vector3) {
+  const pos = mesh.geometry.getAttribute("position");
+  const v = new THREE.Vector3();
+  const best = new THREE.Vector3();
+  let bestD = Infinity;
+  mesh.updateWorldMatrix(true, false);
+  for (let i = 0; i < pos.count; i++) {
+    v.fromBufferAttribute(pos, i).applyMatrix4(mesh.matrixWorld);
+    const d = v.distanceToSquared(target);
+    if (d < bestD) {
+      bestD = d;
+      best.copy(v);
+    }
+  }
+  return best;
+}
+
+/** Parent the tube on the fitting it plugs into, so scaling it retracts into that root. */
+function anchorTube(id: string, meshes: THREE.Object3D[], anchor: THREE.Vector3) {
+  const first = meshes[0];
+  const parent = first.parent;
+  if (!parent) return null;
+  let rootPoint = anchor;
+  const mesh = meshes.find((object): object is THREE.Mesh => (object as THREE.Mesh).isMesh);
+  if (mesh) rootPoint = nearestVertex(mesh, anchor);
+  const group = new THREE.Group();
+  group.name = `${id}_root`;
+  parent.add(group);
+  parent.updateMatrixWorld(true);
+  group.position.copy(parent.worldToLocal(rootPoint.clone()));
+  group.updateMatrixWorld(true);
+  for (const object of meshes) group.attach(object);
+  return group;
+}
+
+const TUBE_ANCHORS: Record<string, string[]> = {
+  front_brake_line: ["handlebar", "brake_lever"],
+  rear_brake_line: ["rear_brake_pedal", "footpegs"],
+  radiator_hose: ["radiator_l", "radiator_r", "engine"],
+  header: ["engine", "engine_cover"],
+};
+
+/**
+ * Carbon shell that follows the frame spars around the engine bay.
+ * It stays inside the rails and closes the top, instead of a box wider than the chassis.
+ */
+function buildEngineBay(root: THREE.Object3D, byId: Map<string, RigPart>, material: THREE.Material) {
+  const engine = [...(byId.get("engine")?.objects ?? []), ...(byId.get("engine_cover")?.objects ?? [])];
+  const box = new THREE.Box3();
+  for (const object of engine) box.expandByObject(object);
+  if (box.isEmpty()) return;
+  const points: THREE.Vector3[] = [];
+  const v = new THREE.Vector3();
+  for (const id of ["frame_main"]) {
+    for (const object of byId.get(id)?.objects ?? []) {
+      const mesh = object as THREE.Mesh;
+      if (!mesh.isMesh) continue;
+      const pos = mesh.geometry.getAttribute("position");
+      mesh.updateWorldMatrix(true, false);
+      for (let i = 0; i < pos.count; i += 2) {
+        v.fromBufferAttribute(pos, i).applyMatrix4(mesh.matrixWorld);
+        if (v.y > 0.02 && v.y < 0.58) points.push(v.clone());
+      }
+    }
+  }
+  const z0 = box.min.z - 0.015;
+  const z1 = box.max.z + 0.03;
+  const stations: { z: number; half: number; top: number; bot: number }[] = [];
+  const slices = 9;
+  for (let i = 0; i <= slices; i++) {
+    const z = z0 + ((z1 - z0) * i) / slices;
+    const band = points.filter((point) => Math.abs(point.z - z) < 0.045 && Math.abs(point.x) > 0.02);
+    if (band.length < 6) continue;
+    const top = Math.max(...band.map((point) => point.y));
+    const bot = Math.min(...band.map((point) => point.y));
+    const xs = band.map((point) => Math.abs(point.x)).sort((a, b) => a - b);
+    const outer = xs[Math.min(xs.length - 1, Math.floor(xs.length * 0.72))];
+    stations.push({
+      z,
+      half: Math.min(0.086, Math.max(0.045, outer * 0.78)),
+      top: Math.min(top - 0.004, 0.52),
+      bot: Math.max(bot + 0.004, 0.03),
+    });
+  }
+  if (stations.length < 2) return;
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const indices: number[] = [];
+  const corner = (station: (typeof stations)[number], x: number, y: number) =>
+    new THREE.Vector3(x * station.half, y === 1 ? station.top : station.bot, station.z);
+  const quad = (a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3, d: THREE.Vector3) => {
+    const start = positions.length / 3;
+    const n = new THREE.Vector3().crossVectors(b.clone().sub(a), d.clone().sub(a)).normalize();
+    if (!Number.isFinite(n.x)) return;
+    for (const p of [a, b, c, d]) positions.push(p.x, p.y, p.z);
+    for (let i = 0; i < 4; i++) normals.push(n.x, n.y, n.z);
+    indices.push(start, start + 1, start + 2, start, start + 2, start + 3);
+  };
+  for (let i = 0; i < stations.length - 1; i++) {
+    const a = stations[i];
+    const b = stations[i + 1];
+    quad(corner(a, -1, 0), corner(b, -1, 0), corner(b, -1, 1), corner(a, -1, 1));
+    quad(corner(a, 1, 1), corner(b, 1, 1), corner(b, 1, 0), corner(a, 1, 0));
+    quad(corner(a, -1, 1), corner(b, -1, 1), corner(b, 1, 1), corner(a, 1, 1));
+    quad(corner(a, 1, 0), corner(b, 1, 0), corner(b, -1, 0), corner(a, -1, 0));
+  }
+  const cap = (station: (typeof stations)[number], sign: 1 | -1) => {
+    const bl = corner(station, -1, 0);
+    const br = corner(station, 1, 0);
+    const tr = corner(station, 1, 1);
+    const tl = corner(station, -1, 1);
+    if (sign > 0) quad(bl, br, tr, tl);
+    else quad(br, bl, tl, tr);
+  };
+  cap(stations[0], -1);
+  cap(stations[stations.length - 1], 1);
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute("normal", new THREE.Float32BufferAttribute(normals, 3));
+  geo.setIndex(indices);
+  geo.computeBoundingBox();
+  const bayCenter = geo.boundingBox?.getCenter(new THREE.Vector3()) ?? new THREE.Vector3();
+  geo.translate(-bayCenter.x, -bayCenter.y, -bayCenter.z);
+  const shell = new THREE.Mesh(geo, material);
+  shell.position.copy(bayCenter);
+  shell.castShadow = true;
+  shell.receiveShadow = true;
+  root.add(shell);
+  byId.set("engine_bay", {
+    id: "engine_bay",
+    label: "Engine bay",
+    assembly: "Chassis",
+    objects: [shell],
+  });
+}
+
+function barEnds(mesh: THREE.Mesh, space: THREE.Object3D) {
+  const pos = mesh.geometry.getAttribute("position");
+  const v = new THREE.Vector3();
+  const left = new THREE.Vector3();
+  const right = new THREE.Vector3();
+  let minX = Infinity;
+  let maxX = -Infinity;
+  mesh.updateWorldMatrix(true, false);
+  space.updateWorldMatrix(true, false);
+  for (let i = 0; i < pos.count; i++) {
+    v.fromBufferAttribute(pos, i).applyMatrix4(mesh.matrixWorld);
+    const local = space.worldToLocal(v.clone());
+    if (local.x < minX) {
+      minX = local.x;
+      left.copy(local);
+    }
+    if (local.x > maxX) {
+      maxX = local.x;
+      right.copy(local);
+    }
+  }
+  return { left, right };
+}
+
+function widestBar(byId: Map<string, RigPart>) {
+  let best: THREE.Mesh | null = null;
+  let span = 0;
+  for (const object of byId.get("handlebar")?.objects ?? []) {
+    const mesh = object as THREE.Mesh;
+    if (!mesh.isMesh) continue;
+    const box = new THREE.Box3().setFromObject(mesh);
+    const width = box.max.x - box.min.x;
+    if (width > span) {
+      span = width;
+      best = mesh;
+    }
+  }
+  return best;
+}
+
+function mountControls(
+  root: THREE.Object3D,
+  byId: Map<string, RigPart>,
+  frameMat: THREE.Material | null,
+) {
+  const pivot = new THREE.Group();
+  pivot.name = "steerPivot";
   const steer = new THREE.Group();
   steer.name = "steer";
-  root.add(steer);
-
-  // Pivot on the stem / bar mounts, not the midpoint of the handguards.
-  const pivotParts = [
-    ...(byId.get("bar_mounts")?.objects ?? []),
-    ...(byId.get("triple_clamp")?.objects ?? []),
-    ...(byId.get("handlebar")?.objects ?? []),
-  ];
-  const barObjects = STEER_PARTS.flatMap((id) => byId.get(id)?.objects ?? []);
+  root.add(pivot);
+  pivot.add(steer);
   root.updateMatrixWorld(true);
-  if (pivotParts.length || barObjects.length) {
-    const box = new THREE.Box3();
-    for (const object of pivotParts.length ? pivotParts : barObjects) box.expandByObject(object);
-    const center = box.getCenter(new THREE.Vector3());
-    // Keep the stem on the bike centerline so the bar does not orbit sideways.
-    const local = root.worldToLocal(center);
-    local.x = 0;
-    steer.position.copy(local);
-    steer.updateMatrixWorld(true);
-    for (const object of barObjects) steer.attach(object);
-  }
 
-  // Square the bar to +Z at rest so a parked bike is not already steered.
+  const head =
+    partCenter(byId, ["steering_head", "triple_clamp"]) ??
+    new THREE.Vector3(0, 0.78, 0.38);
+  // Vertical axis on the centerline. The downloaded bars and wheel are already
+  // centered, so a tilted steer basis was what swung them off to one side.
+  head.x = 0;
+  pivot.position.copy(root.worldToLocal(head.clone()));
+  pivot.updateMatrixWorld(true);
+
+  const barObjects = STEER_PART_IDS.flatMap((id) => byId.get(id)?.objects ?? []);
+  for (const object of barObjects) steer.attach(object);
+
   let restYaw = 0;
-  const gripL = byId.get("grip_l")?.objects[0];
-  const gripR = byId.get("grip_r")?.objects[0];
+  const bar = widestBar(byId);
   steer.updateMatrixWorld(true);
-  if (gripL && gripR) {
-    const left = steer.worldToLocal(new THREE.Box3().setFromObject(gripL).getCenter(new THREE.Vector3()));
-    const right = steer.worldToLocal(new THREE.Box3().setFromObject(gripR).getCenter(new THREE.Vector3()));
-    // Bar axis left→right should lie on +X; cancel any yaw that twists it.
-    restYaw = -Math.atan2(right.z - left.z, right.x - left.x);
-  } else {
-    const bar = byId.get("handlebar")?.objects[0];
-    if (bar) {
-      const box = new THREE.Box3().setFromObject(bar);
-      const a = steer.worldToLocal(box.min.clone());
-      const b = steer.worldToLocal(box.max.clone());
-      restYaw = -Math.atan2(b.z - a.z, b.x - a.x);
-    }
+  if (bar) {
+    const ends = barEnds(bar, steer);
+    restYaw = -Math.atan2(ends.right.z - ends.left.z, ends.right.x - ends.left.x);
   }
   steer.rotation.y = restYaw;
   steer.updateMatrixWorld(true);
 
-  const namedClutch = findNamedMesh(root, "clutch_lever");
-  const namedBrake = findNamedMesh(root, "brake_lever");
-  const namedShift = findNamedMesh(root, "shift_lever");
-  const namedRear = findNamedMesh(root, "rear_brake_pedal");
-  // After restYaw, the bar lies on +X in steer space — lever pull is about that axis.
-  const barAxis = new THREE.Vector3(1, 0, 0);
-  // Peg pedals kick about the bike lateral axis in root space.
-  const pegAxis = new THREE.Vector3(1, 0, 0);
+  const clutchMesh = firstMesh(byId, "clutch_lever");
+  const brakeMesh = firstMesh(byId, "brake_lever");
+  const grip = firstMesh(byId, "grip_r");
+  const clutch = clutchMesh ? hingeAt(clutchMesh, inboardPoint(clutchMesh)) : new THREE.Group();
+  const frontBrake = brakeMesh ? hingeAt(brakeMesh, inboardPoint(brakeMesh)) : new THREE.Group();
+  const throttle = grip ? hingeAt(grip, inboardPoint(grip)) : new THREE.Group();
+  if (!clutchMesh) steer.add(clutch);
+  if (!brakeMesh) steer.add(frontBrake);
+  if (!grip) steer.add(throttle);
 
-  let clutch: THREE.Group;
-  let frontBrake: THREE.Group;
-  if (namedClutch) {
-    clutch = hingeAround(namedClutch, steer, barAxis);
-  } else {
-    clutch = hingeLever();
-    if (gripL) {
-      const c = new THREE.Box3().setFromObject(gripL).getCenter(new THREE.Vector3());
-      const local = steer.worldToLocal(c);
-      local.x *= 0.72;
-      clutch.position.copy(local);
-    } else clutch.position.set(-0.22, 0.15, 0.05);
-    steer.add(clutch);
-  }
-  if (namedBrake) {
-    frontBrake = hingeAround(namedBrake, steer, barAxis);
-  } else {
-    frontBrake = hingeLever();
-    if (gripR) {
-      const c = new THREE.Box3().setFromObject(gripR).getCenter(new THREE.Vector3());
-      const local = steer.worldToLocal(c);
-      local.x *= 0.72;
-      frontBrake.position.copy(local);
-    } else frontBrake.position.set(0.22, 0.15, 0.05);
-    steer.add(frontBrake);
+  buildEngineBay(root, byId, frameMat ?? new THREE.MeshStandardMaterial({ color: "#1a1a1a" }));
+  const shiftMesh = firstMesh(byId, "shift_lever");
+  const pedalMesh = firstMesh(byId, "rear_brake_pedal");
+  const shifter = shiftMesh ? hingeAt(shiftMesh, inboardPoint(shiftMesh)) : new THREE.Group();
+  const rearBrake = pedalMesh ? hingeAt(pedalMesh, inboardPoint(pedalMesh)) : new THREE.Group();
+
+  const tubes: { id: string; group: THREE.Group }[] = [];
+  for (const [id, anchors] of Object.entries(TUBE_ANCHORS)) {
+    const meshes = byId.get(id)?.objects ?? [];
+    const anchor = partCenter(byId, anchors);
+    if (!meshes.length || !anchor) continue;
+    const group = anchorTube(id, meshes, anchor);
+    if (group) tubes.push({ id, group });
   }
 
-  let rearBrake: THREE.Group;
-  let shifter: THREE.Group;
-  if (namedRear) {
-    rearBrake = hingeAround(namedRear, root, pegAxis);
-  } else {
-    rearBrake = hingeLever();
-    rearBrake.position.set(0.14, 0.18, 0);
-    rearBrake.rotation.z = -0.4;
-    root.add(rearBrake);
-  }
-  if (namedShift) {
-    shifter = hingeAround(namedShift, root, pegAxis);
-  } else {
-    shifter = hingeLever();
-    shifter.position.set(-0.14, 0.18, 0);
-    shifter.rotation.z = 0.4;
-    root.add(shifter);
-  }
-
-  return { steer, restYaw, clutch, frontBrake, rearBrake, shifter };
+  return { steer, restYaw, clutch, frontBrake, rearBrake, shifter, throttle, tubes };
 }
 
-/** Hide any leftover Glass — the MX number board is a separate toggleable part. */
-function hideGlass(root: THREE.Object3D) {
+function prepareExcBike(source: THREE.Object3D): ExcRig {
+  const root = source.clone(true);
+  const carbonMix = { value: 1 };
+  const frameMat = applyFinishes(root, carbonMix);
+
+  const byId = new Map<string, RigPart>();
+  const seals: THREE.Object3D[] = [];
+  const chain: THREE.Object3D[] = [];
   root.traverse((object) => {
     const mesh = object as THREE.Mesh;
     if (!mesh.isMesh) return;
-    const mat = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
-    if (mat && "name" in mat && mat.name === "Glass") mesh.visible = false;
-  });
-}
-
-/**
- * Upright the Sketchfab lean, face +Z, and ground on the frame rails
- * so the bike bolts into the motion cradle (wheels are usually hidden).
- */
-function prepareExcBike(source: THREE.Object3D): ExcRig {
-  const root = source.clone(true);
-
-  // Undo kickstand lean in the download (~6° toward -X when facing +Z).
-  root.rotation.z = 0.11;
-
-  const meshes: THREE.Mesh[] = [];
-  root.traverse((o) => {
-    if (o instanceof THREE.Mesh) meshes.push(o);
-  });
-
-  const nose = meshes.find((m) => materialName(m) === "Fuel_Tank");
-  const seat = meshes.find((m) => materialName(m) === "Black_Seat");
-  if (nose && seat) {
-    root.updateMatrixWorld(true);
-    const g = new THREE.Box3().setFromObject(nose).getCenter(new THREE.Vector3());
-    const s = new THREE.Box3().setFromObject(seat).getCenter(new THREE.Vector3());
-    // Tank sits ahead of the seat; face that direction (+Z).
-    const dir = new THREE.Vector3(g.x - s.x, 0, g.z - s.z);
-    if (dir.lengthSq() > 1e-6) {
-      root.rotation.y = -Math.atan2(dir.x, dir.z);
+    const id = String(mesh.userData.partId || mesh.name || "");
+    if (!id) return;
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    if (id === "fuel_seal") {
+      seals.push(mesh);
+      mesh.visible = false;
+      return;
     }
-  }
-
-  root.updateMatrixWorld(true);
-  const frame = meshes.find((m) => materialName(m) === "Orange_Metal");
-  const center = new THREE.Box3().setFromObject(root).getCenter(new THREE.Vector3());
-  // Ground on real Orange_Metal verts — Box3 AABB corners sit below the mesh after yaw.
-  let minY = Infinity;
-  if (frame) {
-    const pos = frame.geometry.getAttribute("position");
-    const v = new THREE.Vector3();
-    for (let i = 0; i < pos.count; i++) {
-      v.fromBufferAttribute(pos, i).applyMatrix4(frame.matrixWorld);
-      if (v.y < minY) minY = v.y;
+    if (id === "clutch_line" || id === "bar_cable" || id === "loom" || id === "chain_guide") {
+      mesh.parent?.remove(mesh);
+      return;
     }
-  } else {
-    minY = new THREE.Box3().setFromObject(root).min.y;
-  }
-  // Sit on the lower frame rails, not the tires — this is a bolted sim mount.
-  root.position.set(-center.x, -minY, -center.z);
-  root.updateMatrixWorld(true);
-
-  // Named Blender controls + the MX number board stay whole — do not shell-split them.
-  const keepWhole = new Set<THREE.Mesh>();
-  for (const mesh of meshes) {
-    const n = mesh.name;
-    if (n === "front_plate" || n.startsWith("front_plate")) {
-      keepWhole.add(mesh);
-      continue;
-    }
-    if (NAMED_CONTROLS.some((id) => n === id || n.startsWith(`${id}_`) || n.endsWith(id))) {
-      keepWhole.add(mesh);
-    }
-  }
-  const toSplit = meshes.filter((m) => !keepWhole.has(m));
-  const pieces = splitMeshesByRegion(toSplit);
-  for (const mesh of keepWhole) {
-    const n = mesh.name;
-    const id =
-      n === "front_plate" || n.startsWith("front_plate")
-        ? "front_plate"
-        : (NAMED_CONTROLS.find(
-            (name) => n === name || n.startsWith(`${name}_`) || n.endsWith(name),
-          ) ?? slug(materialName(mesh)));
-    if (id === "front_plate") {
-      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-      for (const mat of mats) {
-        if (mat instanceof THREE.MeshStandardMaterial) mat.side = THREE.DoubleSide;
-      }
-    }
-    pieces.push({ id, object: mesh });
-  }
-  debrandMaterials(root);
-
-  const byId = new Map<string, RigPart>();
-  for (const { id, object } of pieces) {
+    if (id === "chain") chain.push(mesh);
     const meta = partMeta(id);
-    object.castShadow = true;
-    object.receiveShadow = true;
-    object.userData.part_id = id;
-    object.userData.label = meta.label;
-    object.userData.assembly = meta.assembly;
     const part = byId.get(id);
-    if (part) part.objects.push(object);
-    else byId.set(id, { id, label: meta.label, assembly: meta.assembly, objects: [object] });
-  }
+    if (part) part.objects.push(mesh);
+    else byId.set(id, { id, label: meta.label, assembly: meta.assembly, objects: [mesh] });
+  });
 
+  const controls = mountControls(root, byId, frameMat);
   const order = new Map(EXC_ASSEMBLIES.map((name, index) => [name, index]));
   const parts = [...byId.values()].sort((a, b) => {
     const ao = order.get(a.assembly as (typeof EXC_ASSEMBLIES)[number]) ?? 99;
@@ -532,11 +544,46 @@ function prepareExcBike(source: THREE.Object3D): ExcRig {
     if (ao !== bo) return ao - bo;
     return a.label.localeCompare(b.label);
   });
+  rememberRest(root);
+  if (frameMat) paintFrame(frameMat, 1);
+  const bulbs = placeBulbs(root, byId);
+  return { root, parts, seals, chain, frameMat, carbonMix, bulbs, ...controls };
+}
 
-  const controls = mountControls(root, byId);
-  hideGlass(root);
+function placeBulbs(root: THREE.Object3D, byId: Map<string, RigPart>) {
+  const front = partCenter(byId, ["front_plate"]) ?? new THREE.Vector3(0, 0.85, 0.55);
+  front.z += 0.035;
+  const tail = partCenter(byId, ["rear_fender"]) ?? new THREE.Vector3(0, 0.62, -0.85);
+  tail.y -= 0.04;
+  tail.z -= 0.02;
+  return [front, tail].map((position) => {
+    const mat = new THREE.MeshStandardMaterial({
+      color: "#1a1a1a",
+      emissive: "#fff1cc",
+      emissiveIntensity: 0,
+      roughness: 0.2,
+    });
+    const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.015, 16, 12), mat);
+    bulb.position.copy(position);
+    bulb.visible = false;
+    const light = new THREE.PointLight("#fff1cc", 0, 2.6, 2);
+    light.position.copy(position);
+    root.add(bulb, light);
+    return { mat, light, mesh: bulb };
+  });
+}
 
-  return { root, parts, ...controls };
+function showObject(object: THREE.Object3D, id: string, hidden: boolean, trimmed: boolean) {
+  const variant = String(object.userData.variant || "full");
+  if (variant === "cut") {
+    object.visible = trimmed && !hidden;
+    return;
+  }
+  if (variant === "full" && TRIM_SWAP.has(id)) {
+    object.visible = !trimmed && !hidden;
+    return;
+  }
+  object.visible = !hidden;
 }
 
 function ExcMesh({
@@ -544,18 +591,59 @@ function ExcMesh({
   liveRef,
   hiddenIds,
   onParts,
+  revealing,
+  revealStartRef,
+  trimmed,
+  pov,
+  onRevealDone,
+  lightsOn,
+  lightDim,
+  lightTemp,
+  filmTimeRef,
 }: {
   telemetryRef: MutableRefObject<Telemetry>;
   liveRef: MutableRefObject<boolean>;
   hiddenIds: string[];
   onParts: (parts: ExcPartInfo[]) => void;
+  revealing: boolean;
+  revealStartRef: MutableRefObject<number>;
+  trimmed: boolean;
+  pov: boolean;
+  onRevealDone: (hidden: string[]) => void;
+  lightsOn: boolean;
+  lightDim: number;
+  lightTemp: number;
+  filmTimeRef?: MutableRefObject<number | null>;
 }) {
   const gltf = useGLTF(MODEL_URL);
   const rig = useMemo(() => prepareExcBike(gltf.scene), [gltf.scene]);
   const chassis = useRef<THREE.Group>(null);
   const reported = useRef(false);
+  const done = useRef(false);
   const invalidate = useThree((state) => state.invalidate);
+  const camera = useThree((state) => state.camera);
+  const controls = useThree((state) => state.controls as { target: THREE.Vector3; update?: () => void } | null);
   const hidden = useMemo(() => new Set(hiddenIds), [hiddenIds]);
+  const eye = useRef(new THREE.Vector3());
+  const look = useRef(new THREE.Vector3());
+  const nudge = useRef(new THREE.Vector3());
+  const gear = useRef(0);
+  const kick = useRef(0);
+  const lightCold = useRef(new THREE.Color("#b7d4ff"));
+  const lightWarm = useRef(new THREE.Color("#ffc14a"));
+
+  const paintBulbs = () => {
+    lightCold.current.set("#b7d4ff");
+    lightWarm.current.set("#ffc14a");
+    lightCold.current.lerp(lightWarm.current, lightTemp);
+    for (const bulb of rig.bulbs) {
+      bulb.mat.emissive.copy(lightCold.current);
+      bulb.mat.emissiveIntensity = lightsOn ? 0.4 + lightDim * 2.6 : 0;
+      bulb.mesh.visible = lightsOn;
+      bulb.light.color.copy(lightCold.current);
+      bulb.light.intensity = lightsOn ? lightDim * 7 : 0;
+    }
+  };
 
   useEffect(() => {
     if (reported.current) return;
@@ -563,39 +651,122 @@ function ExcMesh({
     onParts(rig.parts.map(({ id, label, assembly }) => ({ id, label, assembly })));
   }, [onParts, rig.parts]);
 
+  useEffect(() => {
+    if (revealing) done.current = false;
+  }, [revealing]);
+
   useLayoutEffect(() => {
+    if (revealing) return;
     for (const part of rig.parts) {
-      const show = !hidden.has(part.id);
-      for (const object of part.objects) object.visible = show;
+      const hide = hidden.has(part.id);
+      for (const object of part.objects) showObject(object, part.id, hide, trimmed);
     }
+    for (const seal of rig.seals) seal.visible = trimmed && !hidden.has("fuel_tank");
+    if (rig.frameMat) {
+      rig.carbonMix.value = 1;
+      paintFrame(rig.frameMat, 1);
+    }
+    paintBulbs();
     invalidate();
-  }, [hidden, invalidate, rig.parts]);
+  }, [hidden, invalidate, revealing, rig, trimmed, lightsOn, lightDim, lightTemp]);
 
-  const gear = useRef(0);
-  const kick = useRef(0);
-
-  useFrame((_, dt) => {
+  useFrame((state, dt) => {
     const node = chassis.current;
-    if (!node) return;
+    if (!node) {
+      state.gl.render(state.scene, state.camera);
+      return;
+    }
+    try {
     const tel = telemetryRef.current;
-    const { squat, pitch } = chassisSquat(tel.suspLength[0], tel.suspLength[1], liveRef.current);
-    node.position.y = -squat;
-    node.rotation.x = pitch;
-    // Negative steer = right, matching the plugin. restYaw keeps 0 centered.
-    rig.steer.rotation.y = rig.restYaw + (tel.steer * Math.PI) / 180;
-    // Named levers pull about hinge local +Z (bar / peg axis); procedural sticks use z/x as built.
-    rig.clutch.rotation.z = tel.clutch * 0.7;
-    rig.frontBrake.rotation.z = -tel.frontBrake * 0.7;
-    const rearPull = rig.rearBrake.userData.pull === "z" ? "z" : "x";
-    const shiftPull = rig.shifter.userData.pull === "z" ? "z" : "x";
-    rig.rearBrake.rotation[rearPull] = -tel.rearBrake * 0.55;
+    const filmT = filmTimeRef?.current;
+    const elapsed = filmT != null ? filmT : (performance.now() - revealStartRef.current) / 1000;
+    const shot = revealing ? frameAt(elapsed) : null;
+    if (!shot) {
+      const { squat, pitch } = chassisSquat(tel.suspLength[0], tel.suspLength[1], liveRef.current);
+      node.position.y = -squat;
+      node.rotation.x = pitch;
+    } else {
+      node.position.y = 0;
+      node.rotation.x = 0;
+    }
+    rig.steer.rotation.y = rig.restYaw + ((shot ? 0 : tel.steer) * Math.PI) / 180;
     if (tel.gear !== gear.current) {
-      kick.current = Math.sign(tel.gear - gear.current) * 0.65;
+      kick.current = Math.sign(tel.gear - gear.current) * 0.55;
       gear.current = tel.gear;
     }
-    kick.current *= Math.exp(-Math.min(0.05, dt) * 8);
-    rig.shifter.rotation[shiftPull] = kick.current;
-  });
+    kick.current *= Math.exp(-Math.min(0.05, dt) * 10);
+
+    const hiddenNow = shot ? new Set(shot.hidden) : hidden;
+    const trimmedNow = shot ? shot.trimmed : trimmed;
+    for (const part of rig.parts) {
+      const off = shot?.motion[part.id];
+      const hide = hiddenNow.has(part.id);
+      for (const object of part.objects) {
+        const rest = object.userData.rest as THREE.Vector3 | undefined;
+        const restQuat = object.userData.restQuat as THREE.Quaternion | undefined;
+        if (rest) object.position.copy(rest);
+        if (restQuat) object.quaternion.copy(restQuat);
+        if (off) {
+          nudge.current.set(off.x, off.y, off.z);
+          object.position.add(nudge.current);
+        }
+        if (part.id === "engine_bay") {
+          const bay = shot ? shot.bay : hiddenNow.has("engine") ? 1 : 0;
+          object.visible = bay > 0.02 && hiddenNow.has("engine");
+          object.scale.setScalar(bay > 0.02 ? bay : 1);
+          continue;
+        }
+        showObject(object, part.id, hide, trimmedNow);
+      }
+    }
+    for (const tube of rig.tubes) {
+      const scale = shot?.peel[tube.id] ?? 1;
+      tube.group.scale.setScalar(scale);
+    }
+    // Hands and feet track the input directly, in the same frame it arrives.
+    rig.clutch.rotation.x = tel.clutch * 0.7;
+    rig.frontBrake.rotation.x = tel.frontBrake * 0.7;
+    rig.throttle.rotation.x = -tel.throttle * 1.15;
+    rig.rearBrake.rotation.x = tel.rearBrake * 0.5;
+    rig.shifter.rotation.x = -kick.current;
+    paintBulbs();
+    if (shot) {
+      for (const object of rig.chain) {
+        nudge.current.set(shot.chain.x, shot.chain.y, shot.chain.z);
+        object.position.add(nudge.current);
+        object.rotateZ(shot.chain.roll);
+      }
+    }
+    for (const seal of rig.seals) seal.visible = trimmedNow && !hiddenNow.has("fuel_tank");
+
+    const mix = shot ? shot.carbon : 1;
+    if (rig.frameMat && rig.carbonMix.value !== mix) {
+      rig.carbonMix.value = mix;
+      paintFrame(rig.frameMat, mix);
+    }
+
+    if (shot && !pov) {
+      rig.root.updateWorldMatrix(true, false);
+      eye.current.fromArray(shot.shot.eye).applyMatrix4(rig.root.matrixWorld);
+      look.current.fromArray(shot.shot.target).applyMatrix4(rig.root.matrixWorld);
+      camera.position.copy(eye.current);
+      if (controls) {
+        controls.target.copy(look.current);
+        controls.update?.();
+      }
+      camera.lookAt(look.current);
+      if (shot.done && !done.current) {
+        done.current = true;
+        controls?.update?.();
+        onRevealDone(shot.hidden);
+      }
+    }
+    } catch (err) {
+      console.error(err);
+    }
+    // A positive useFrame priority skips the default draw, so this callback has to render.
+    state.gl.render(state.scene, state.camera);
+  }, 1);
 
   return (
     <group ref={chassis}>
@@ -605,6 +776,24 @@ function ExcMesh({
 }
 
 useGLTF.preload(MODEL_URL);
+
+function YOffset({
+  base,
+  extraRef,
+  children,
+}: {
+  base: number;
+  extraRef?: MutableRefObject<number>;
+  children: ReactNode;
+}) {
+  const ref = useRef<THREE.Group>(null);
+  useFrame(() => {
+    const node = ref.current;
+    if (!node) return;
+    node.position.y = base + (extraRef?.current ?? 0);
+  });
+  return <group ref={ref}>{children}</group>;
+}
 
 export const ExcBike = memo(function ExcBike({
   telemetryRef,
@@ -616,6 +805,17 @@ export const ExcBike = memo(function ExcBike({
   onParts,
   showRider = true,
   pov = false,
+  revealing = false,
+  revealStartRef,
+  trimmed = false,
+  onRevealDone,
+  lightsOn = false,
+  lightDim = 0.7,
+  lightTemp = 0.55,
+  bare = false,
+  liftRef,
+  capsRef,
+  filmTimeRef,
 }: {
   telemetryRef: MutableRefObject<Telemetry>;
   liveRef: MutableRefObject<boolean>;
@@ -626,24 +826,55 @@ export const ExcBike = memo(function ExcBike({
   onParts: (parts: ExcPartInfo[]) => void;
   showRider?: boolean;
   pov?: boolean;
+  revealing?: boolean;
+  revealStartRef: MutableRefObject<number>;
+  trimmed?: boolean;
+  onRevealDone: (hidden: string[]) => void;
+  lightsOn?: boolean;
+  lightDim?: number;
+  lightTemp?: number;
+  /** Bike only, with no cradle or motion stage under it. */
+  bare?: boolean;
+  liftRef?: MutableRefObject<number>;
+  capsRef?: MutableRefObject<number>;
+  filmTimeRef?: MutableRefObject<number | null>;
 }) {
+  const idleStart = useRef(0);
+  const mesh = (
+    <Suspense fallback={null}>
+      <ExcMesh
+        telemetryRef={telemetryRef}
+        liveRef={liveRef}
+        hiddenIds={hiddenIds}
+        onParts={onParts}
+        revealing={revealing}
+        revealStartRef={revealStartRef ?? idleStart}
+        trimmed={trimmed}
+        pov={pov}
+        onRevealDone={onRevealDone}
+        lightsOn={lightsOn}
+        lightDim={lightDim}
+        lightTemp={lightTemp}
+        filmTimeRef={filmTimeRef}
+      />
+    </Suspense>
+  );
+  if (bare) {
+    return (
+      <YOffset base={0} extraRef={liftRef}>
+        {mesh}
+      </YOffset>
+    );
+  }
   return (
     <group position={[0, FRAME_CENTER_Y, 0]}>
-      <MotionDeck />
+      {revealing ? null : <MotionDeck />}
       <InnerStage poseRef={poseRef} travelRef={travelRef}>
-        {/* Cradles + frame share this group so spars stay locked in the jaws. */}
         <group>
-          <FrameCradles />
-          <group position={[0, CRADLE_PAD_Y - RUBBER_CRUSH, 0]}>
-            <Suspense fallback={null}>
-              <ExcMesh
-                telemetryRef={telemetryRef}
-                liveRef={liveRef}
-                hiddenIds={hiddenIds}
-                onParts={onParts}
-              />
-            </Suspense>
-            {showRider ? (
+          {revealing ? null : <FrameCradles openRef={capsRef} />}
+          <YOffset base={CRADLE_PAD_Y - RUBBER_CRUSH} extraRef={liftRef}>
+            {mesh}
+            {showRider && !revealing ? (
               <MxRider
                 telemetryRef={telemetryRef}
                 liveRef={liveRef}
@@ -651,7 +882,7 @@ export const ExcBike = memo(function ExcBike({
                 hideHelmet={pov}
               />
             ) : null}
-          </group>
+          </YOffset>
         </group>
       </InnerStage>
     </group>

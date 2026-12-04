@@ -6,7 +6,12 @@
 import fs from "node:fs";
 import path from "node:path";
 import { resolveSheetLogDir } from "./plugin-logs.ts";
+import type { MapBounds } from "./map-project.ts";
 
+export type { MapBounds } from "./map-project.ts";
+export { projectWorldToMap } from "./map-project.ts";
+
+/** Exact filenames the game / track packs use — no fuzzy “map” matches. */
 const MAP_NAMES = [
   "map.png",
   "map.jpg",
@@ -105,16 +110,59 @@ function findMapInDir(dir: string): string | null {
       const hit = lower.get(want);
       if (hit) return path.join(dir, hit);
     }
-    // Any png/jpg that looks like a map
-    for (const name of names) {
-      const l = name.toLowerCase();
-      if (!/\.(png|jpg|jpeg|tga|bmp)$/.test(l)) continue;
-      if (l.includes("map") || l.includes("mini") || l.includes("track")) {
-        return path.join(dir, name);
-      }
-    }
   } catch {
     /* ignore */
+  }
+  return null;
+}
+
+function parseNum(raw: string | undefined) {
+  if (raw == null) return NaN;
+  const n = Number.parseFloat(raw.trim());
+  return Number.isFinite(n) ? n : NaN;
+}
+
+/** Read world XZ bounds from common sidecar files next to the map image. */
+export function findMapBounds(folder: string): MapBounds | null {
+  const candidates = [
+    "mapbounds.json",
+    "bounds.json",
+    "map.json",
+    "map.ini",
+    "map.cfg",
+    "minimap.ini",
+    "track.ini",
+  ];
+  for (const name of candidates) {
+    const file = path.join(folder, name);
+    try {
+      if (!fs.existsSync(file)) continue;
+      const text = fs.readFileSync(file, "utf8");
+      if (name.endsWith(".json")) {
+        const json = JSON.parse(text) as Record<string, unknown>;
+        const minX = Number(json.minX ?? json.min_x ?? json.left);
+        const maxX = Number(json.maxX ?? json.max_x ?? json.right);
+        const minZ = Number(json.minZ ?? json.min_z ?? json.bottom ?? json.minY ?? json.min_y);
+        const maxZ = Number(json.maxZ ?? json.max_z ?? json.top ?? json.maxY ?? json.max_y);
+        if ([minX, maxX, minZ, maxZ].every(Number.isFinite) && maxX > minX && maxZ > minZ) {
+          return { minX, maxX, minZ, maxZ };
+        }
+      } else {
+        const get = (key: string) => {
+          const re = new RegExp(`(?:^|\\n)\\s*${key}\\s*[=:]\\s*([-0-9.]+)`, "i");
+          return parseNum(text.match(re)?.[1]);
+        };
+        const minX = get("minx") || get("min_x") || get("left");
+        const maxX = get("maxx") || get("max_x") || get("right");
+        const minZ = get("minz") || get("min_z") || get("bottom") || get("miny") || get("min_y");
+        const maxZ = get("maxz") || get("max_z") || get("top") || get("maxy") || get("max_y");
+        if ([minX, maxX, minZ, maxZ].every(Number.isFinite) && maxX > minX && maxZ > minZ) {
+          return { minX, maxX, minZ, maxZ };
+        }
+      }
+    } catch {
+      /* try next */
+    }
   }
   return null;
 }
@@ -124,6 +172,7 @@ export type TrackMapHit = {
   trackId: string;
   trackName: string;
   folder: string;
+  bounds: MapBounds | null;
 };
 
 /** Best map image for this track, or null when the install has none we can read. */
@@ -145,7 +194,6 @@ export function findTrackMap(trackId: string, trackName: string): TrackMapHit | 
       continue;
     }
 
-    // Root itself might be the tracks folder, or a single track folder.
     const direct = findMapInDir(root);
     if (direct) {
       const score = scoreDirName(path.basename(root), id, name) + 10;
@@ -164,7 +212,13 @@ export function findTrackMap(trackId: string, trackName: string): TrackMapHit | 
   }
 
   if (!best) return null;
-  return { file: best.file, trackId: id, trackName: name, folder: best.folder };
+  return {
+    file: best.file,
+    trackId: id,
+    trackName: name,
+    folder: best.folder,
+    bounds: findMapBounds(best.folder),
+  };
 }
 
 export function mimeForMap(file: string) {

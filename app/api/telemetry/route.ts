@@ -33,11 +33,13 @@ export async function POST(request: Request) {
     );
   }
 
+  const seq = (body as { seq?: number }).seq;
   const packet = ingestLivePacket({
     state: body.state,
     event: body.event,
     session: body.session,
     telemetry: body.telemetry,
+    seq: typeof seq === "number" ? seq : undefined,
   });
 
   persistLivePacket(packet);
