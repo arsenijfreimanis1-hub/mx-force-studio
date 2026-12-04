@@ -1,6 +1,9 @@
 "use client";
 
-import { useMemo } from "react";
+import { useMemo, useRef } from "react";
+import type { MutableRefObject } from "react";
+import { useFrame } from "@react-three/fiber";
+import type { Group } from "three";
 import * as THREE from "three";
 import { DECK_HALF_L_DRAW, DECK_HALF_W_DRAW, DECK_PLATE_Y } from "@/lib/mxb/dims";
 import { CRADLE_PAD_Y, FRAME_CLAMPS } from "@/lib/mxb/exc-mount";
@@ -60,7 +63,31 @@ function useDeckMaterials() {
  * The lower spars sit in rubber-lined jaws and are pinched by a hinged cap —
  * the same way a shop stand holds a chassis, so nothing rests on the tires.
  */
-export function FrameCradles() {
+function ClampCap({
+  openRef,
+  jaw,
+  material,
+}: {
+  openRef?: MutableRefObject<number>;
+  jaw: number;
+  material: THREE.Material;
+}) {
+  const ref = useRef<Group>(null);
+  useFrame(() => {
+    const node = ref.current;
+    if (!node) return;
+    node.rotation.x = -1.25 * (openRef?.current ?? 0);
+  });
+  return (
+    <group ref={ref} position={[0, jaw + 0.006, 0]}>
+      <mesh material={material} position={[0, 0.004, 0]} castShadow>
+        <boxGeometry args={[0.052, 0.014, 0.062]} />
+      </mesh>
+    </group>
+  );
+}
+
+export function FrameCradles({ openRef }: { openRef?: MutableRefObject<number> } = {}) {
   const { accent, steel, dark, rubber } = useDeckMaterials();
 
   return (
@@ -86,10 +113,7 @@ export function FrameCradles() {
                 <mesh material={rubber} position={[0, jaw - 0.002, 0]} rotation={[Math.PI / 2, 0, 0]}>
                   <cylinderGeometry args={[0.018, 0.018, 0.075, 12]} />
                 </mesh>
-                {/* Hinged cap pinched over the rail */}
-                <mesh material={accent} position={[0, jaw + 0.01, 0]} castShadow>
-                  <boxGeometry args={[0.052, 0.014, 0.062]} />
-                </mesh>
+                <ClampCap openRef={openRef} jaw={jaw} material={accent} />
                 {([-1, 1] as const).map((bz) => (
                   <mesh
                     key={bz}

@@ -287,6 +287,22 @@ export type MotionFilter = {
   wasAir: boolean;
   airY: number;
   airVy: number;
+  airTime: number;
+  prevAirVelY: number;
+  airPitch: number;
+  airRoll: number;
+  airYaw: number;
+  airPitchRate: number;
+  airRollRate: number;
+  airYawRate: number;
+  haveGround: boolean;
+  lastGroundVelY: number;
+  lastGroundPitch: number;
+  lastGroundRoll: number;
+  lastGroundYaw: number;
+  lastGroundPitchRate: number;
+  lastGroundRollRate: number;
+  lastGroundYawRate: number;
   landSink: number;
   landSinkV: number;
   /** Slow EMA of on-track world Y — the surface the game is actually on. */
@@ -338,6 +354,22 @@ export function createMotionFilter(): MotionFilter {
     wasAir: false,
     airY: 0,
     airVy: 0,
+    airTime: 0,
+    prevAirVelY: 0,
+    airPitch: 0,
+    airRoll: 0,
+    airYaw: 0,
+    airPitchRate: 0,
+    airRollRate: 0,
+    airYawRate: 0,
+    haveGround: false,
+    lastGroundVelY: 0,
+    lastGroundPitch: 0,
+    lastGroundRoll: 0,
+    lastGroundYaw: 0,
+    lastGroundPitchRate: 0,
+    lastGroundRollRate: 0,
+    lastGroundYawRate: 0,
     landSink: 0,
     landSinkV: 0,
     groundY: 0,
@@ -485,6 +517,48 @@ export function riderHeadSpecificForceG(
   };
 }
 
+/** Front fork compression ratio in [0, 1] relative to static sag. */
+export function frontForkCompression(telemetry: Telemetry): number {
+  const suspFront = Number.isFinite(telemetry.suspLength[0]) ? telemetry.suspLength[0] : REST_SUSP_F;
+  return clamp((REST_SUSP_F - suspFront) / REST_SUSP_F, 0, 1);
+}
+
+/**
+ * Calibrated pedal longitudinal pitch cue (rad, positive = nose-up, negative = nose-down).
+ *
+ * Scales braking nose-dive proportionally to actual front fork compression and caps
+ * extra dive while the rear tire is planted so normal MX braking never triggers an
+ * exaggerated stoppie. Real stoppie telemetry (attitude.pitch + deep fork dive + rear
+ * tire unloaded) still passes through unclipped.
+ */
+export function calibratedBrakePitchRad(
+  telemetry: Telemetry,
+  cues: { throttle: number; frontBrake: number; rearBrake: number; rearContact: boolean },
+  attitudePitchDeg: number,
+  response: number,
+): number {
+  const suspFront = Number.isFinite(telemetry.suspLength[0]) ? telemetry.suspLength[0] : REST_SUSP_F;
+  const suspRear = Number.isFinite(telemetry.suspLength[1]) ? telemetry.suspLength[1] : REST_SUSP_R;
+  const forkCompM = Math.max(0, REST_SUSP_F - suspFront);
+  const shockCompM = Math.max(0, REST_SUSP_R - suspRear);
+  const suspDiveRad = clamp(Math.atan((forkCompM - shockCompM) / 1.48), 0, deg(10));
+
+  const frontComp = frontForkCompression(telemetry);
+  const brakeEffort = clamp(cues.frontBrake + cues.rearBrake * 0.35, 0, 1.2);
+  let brakeDive = Math.atan(brakeEffort) * (0.045 + 0.095 * frontComp);
+  if (cues.rearContact) {
+    const maxPlantedDive = Math.max(deg(1.2), suspDiveRad * 0.6 + deg(1.0));
+    brakeDive = Math.min(brakeDive, maxPlantedDive);
+  } else {
+    brakeDive = Math.min(brakeDive, deg(9));
+  }
+
+  const throttleCue = cues.throttle * 0.07;
+  // Taper pedal cue smoothly once real game pitch takes over, avoiding any step snap.
+  const pedalScale = clamp(1 - Math.max(0, Math.abs(attitudePitchDeg) - 4) / 6, 0, 1);
+  return (throttleCue - brakeDive) * response * pedalScale;
+}
+
 export function stepMotion(
   filter: MotionFilter,
   telemetry: Telemetry,
@@ -598,19 +672,103 @@ export function stepMotion(
   if (crashed) {
     filter.airY = 0;
     filter.airVy = 0;
+    filter.airTime = 0;
+    filter.airYaw = 0;
+    filter.airPitchRate = 0;
+    filter.airRollRate = 0;
+    filter.airYawRate = 0;
     filter.landSink = follow(filter.landSink, 0, step, 0.07);
     filter.landSinkV = follow(filter.landSinkV, 0, step, 0.07);
     heaveTarget = 0;
     heaveTau = 0.07;
   } else if (airborne) {
+    const damp = Math.exp(-step * 1.4);
     if (!filter.wasAir) {
       filter.airY = 0;
-      filter.airVy = climb;
+      filter.airTime = 0;
+      // Preserve vertical climb across takeoff even if telemetry momentarily zeroes velocity.y.
+      let launchVy = climb;
+      if (Math.abs(launchVy) < 0.05) {
+        if (filter.haveGround && Math.abs(filter.lastGroundVelY) > 0.05) {
+          launchVy = filter.lastGroundVelY;
+        } else {
+          // Local PiBoSo convention: negative pitch = nose-up ramp angle.
+          const noseUpDeg = clamp(-(filter.haveGround ? filter.lastGroundPitch : attitude.pitch), 0, 45);
+          if (noseUpDeg > 2) launchVy = telemetry.speedMs * Math.sin(deg(noseUpDeg));
+        }
+      }
+      filter.airVy = clamp(launchVy, -25, 25);
+      filter.prevAirVelY = climb;
+      filter.airPitch =
+        Math.abs(attitude.pitch) > 0.5
+          ? attitude.pitch
+          : filter.haveGround
+            ? filter.lastGroundPitch
+            : attitude.pitch;
+      filter.airRoll =
+        Math.abs(attitude.roll) > 0.5
+          ? attitude.roll
+          : filter.haveGround
+            ? filter.lastGroundRoll
+            : attitude.roll;
+      filter.airYaw = 0;
+      filter.airPitchRate =
+        Math.abs(telemetry.pitchRate) > 0.5
+          ? telemetry.pitchRate
+          : filter.haveGround
+            ? filter.lastGroundPitchRate
+            : 0;
+      filter.airRollRate =
+        Math.abs(telemetry.rollRate) > 0.5
+          ? telemetry.rollRate
+          : filter.haveGround
+            ? filter.lastGroundRollRate
+            : 0;
+      filter.airYawRate =
+        Math.abs(telemetry.yawRate) > 0.5
+          ? telemetry.yawRate
+          : filter.haveGround
+            ? filter.lastGroundYawRate
+            : 0;
       filter.landSink = 0;
       filter.landSinkV = 0;
     } else {
-      filter.airVy = follow(filter.airVy, climb, step, 0.04);
-      filter.airY += filter.airVy * step;
+      filter.airTime += step;
+      // Continuous ballistic gravity integration; only reconcile with telemetry velocity.y
+      // when that channel actively updates so static/zeroed packets never stall the arc.
+      filter.airVy = clamp(filter.airVy - GRAVITY * step, -25, 25);
+      const velUpdated =
+        Number.isFinite(telemetry.velocity.y) && Math.abs(climb - filter.prevAirVelY) > 1e-3;
+      if (velUpdated || (Math.abs(climb) > 0.05 && filter.airTime < 0.06)) {
+        filter.airVy = follow(filter.airVy, climb, step, 0.04);
+      }
+      filter.prevAirVelY = climb;
+      filter.airY = clamp(filter.airY + filter.airVy * step, -12, 18);
+
+      // Carry rotational momentum with gentle aerodynamic/gyro damping while fusing live telemetry.
+      filter.airPitchRate =
+        Math.abs(telemetry.pitchRate) > 0.5
+          ? follow(filter.airPitchRate, telemetry.pitchRate, step, 0.06)
+          : filter.airPitchRate * damp;
+      filter.airRollRate =
+        Math.abs(telemetry.rollRate) > 0.5
+          ? follow(filter.airRollRate, telemetry.rollRate, step, 0.06)
+          : filter.airRollRate * damp;
+      filter.airYawRate =
+        Math.abs(telemetry.yawRate) > 0.5
+          ? follow(filter.airYawRate, telemetry.yawRate, step, 0.06)
+          : filter.airYawRate * damp;
+
+      filter.airPitch = clamp(filter.airPitch + filter.airPitchRate * step, -85, 85);
+      filter.airRoll = clamp(filter.airRoll + filter.airRollRate * step, -85, 85);
+      filter.airYaw = clamp(filter.airYaw + filter.airYawRate * step, -60, 60);
+
+      if (Math.abs(attitude.pitch) > 0.5 || Math.abs(attitude.pitch - filter.sPitch) > 0.25) {
+        filter.airPitch = follow(filter.airPitch, attitude.pitch, step, 0.08);
+      }
+      if (Math.abs(attitude.roll) > 0.5 || Math.abs(attitude.roll - filter.sRoll) > 0.25) {
+        filter.airRoll = follow(filter.airRoll, attitude.roll, step, 0.08);
+      }
     }
     const worldRel = hasWorld && filter.groundPrimed ? worldY - filter.groundY : filter.airY;
     const worldMoved = hasWorld && Math.abs(worldY - filter.prevWorldY) > 0.003;
@@ -621,6 +779,8 @@ export function stepMotion(
   } else if (stopped) {
     filter.airY = 0;
     filter.airVy = 0;
+    filter.airTime = 0;
+    filter.airYaw = 0;
     filter.landSink = follow(filter.landSink, 0, step, 0.12);
     filter.landSinkV = 0;
     if (hasWorld) filter.groundY = follow(filter.groundY, worldY, step, 0.35);
@@ -632,8 +792,19 @@ export function stepMotion(
       filter.landSink = -clamp(0.08 + impact * 0.04, 0.06, 0.28) * response;
       filter.landSinkV = 0;
       filter.airY = 0;
+      filter.airTime = 0;
+      filter.airYaw = 0;
       filter.y = Math.min(0, filter.y);
     }
+    filter.haveGround = true;
+    filter.lastGroundVelY = climb;
+    filter.lastGroundPitch = attitude.pitch;
+    filter.lastGroundRoll = attitude.roll;
+    filter.lastGroundYaw = attitude.yaw;
+    filter.lastGroundPitchRate = telemetry.pitchRate;
+    filter.lastGroundRollRate = telemetry.rollRate;
+    filter.lastGroundYawRate = telemetry.yawRate;
+
     filter.airVy = follow(filter.airVy, 0, step, 0.06);
     if (hasWorld) filter.groundY = follow(filter.groundY, worldY, step, 0.85);
     const sink = stepAxis(filter.landSink, filter.landSinkV, 0, step, limY, washOmega * 1.05);
@@ -655,6 +826,12 @@ export function stepMotion(
     filter.vx = follow(filter.vx, 0, step, 0.05);
     filter.z = follow(filter.z, 0, step, 0.06);
     filter.vz = follow(filter.vz, 0, step, 0.05);
+  } else if (airborne && !stopped && !crashed) {
+    // No ground reaction forces in free fall — smoothly center linear sway/surge.
+    filter.x = follow(filter.x, 0, step, 0.35);
+    filter.vx = follow(filter.vx, 0, step, 0.1);
+    filter.z = follow(filter.z, 0, step, 0.35);
+    filter.vz = follow(filter.vz, 0, step, 0.1);
   } else if (useCart && !stopped && !crashed) {
     const cartGain = 0.5;
     const tx = clamp(cart.x / CART_XZ_M, -1, 1) * limX * response * cartGain;
@@ -703,8 +880,8 @@ export function stepMotion(
   }
   filter.y = clamp(follow(filter.y, heaveTarget, step, heaveTau), -limY, limY);
 
-  // Whip (air): hold yaw from yaw rate + bar. Scrub (ground + lean): hold a
-  // smaller yaw with the lean so the bike can spin while it is on its side.
+  // Whip (air): hold yaw from yaw rate + bar + preserved ballistic yaw momentum.
+  // Scrub (ground + lean): hold a smaller yaw with the lean so the bike can spin while leaned.
   // Straight riding still washes yaw home so a long turn does not park the ring.
   const leanAbs = Math.abs(attitude.roll);
   const scrubbing = !airborne && !stopped && !crashed && leanAbs > 12;
@@ -716,7 +893,9 @@ export function stepMotion(
         ? Math.max(limYaw, (20 * Math.PI) / 180)
         : limYaw;
   if (airborne && !stopped && !crashed) {
-    const whip = deg(filter.sYawRate) * 0.62 + deg(cues.steerDeg) * 1.35 + deg(filter.sRollRate) * 0.15;
+    const liveWhip = deg(filter.sYawRate) * 0.62 + deg(cues.steerDeg) * 1.35 + deg(filter.sRollRate) * 0.15;
+    const ballisticYaw = Math.abs(telemetry.yawRate) < 0.5 ? deg(filter.airYaw) : 0;
+    const whip = liveWhip + ballisticYaw;
     filter.yaw = follow(filter.yaw, clamp(whip * response, -yawLim, yawLim), step, 0.045);
     filter.vyaw = 0;
   } else if (scrubbing) {
@@ -737,16 +916,14 @@ export function stepMotion(
   filter.pitchHp = follow(filter.pitchHp, 0, step, 0.12);
   filter.vpitch = 0;
 
-  // Gas is a rearward slide on the stage, not an instant wheelie. A small
-  // nose-up (about 4° at full throttle) is all the pedals add; game Euler
-  // still owns a real wheelie when the rider actually lifts the front.
-  const pedalPitch =
-    restDeck || crashed
+  // Calibrated longitudinal tilt: braking dive scales with actual front fork compression
+  // and is capped while the rear wheel is planted so normal braking never triggers a stoppie.
+  const tiltPitchTarget =
+    restDeck || crashed || airborne
       ? 0
-      : (cues.throttle * 0.07 - cues.frontBrake * 0.35 - cues.rearBrake * 0.12) * response;
-  const pedalScale = Math.abs(attitude.pitch) > 5 ? 0 : 1;
-  const tiltPitchTarget = restDeck || crashed ? 0 : pedalPitch * pedalScale;
-  const tiltRollTarget = restDeck || crashed ? 0 : Math.atan(-gForce.x) * TILT_ROLL_BLEND * response;
+      : calibratedBrakePitchRad(telemetry, cues, attitude.pitch, response);
+  const tiltRollTarget =
+    restDeck || crashed || airborne ? 0 : Math.atan(-gForce.x) * TILT_ROLL_BLEND * response;
   const tiltRate = (70 * Math.PI) / 180;
   const tiltTau = 0.1;
   filter.tiltPitch = rateLimit(filter.tiltPitch, tiltPitchTarget, step, tiltRate);
@@ -754,8 +931,8 @@ export function stepMotion(
   filter.tiltPitch = follow(filter.tiltPitch, tiltPitchTarget, step, tiltTau);
   filter.tiltRoll = follow(filter.tiltRoll, tiltRollTarget, step, tiltTau);
 
-  const rollCmd = restDeck || crashed ? 0 : attitude.roll;
-  const pitchCmd = restDeck || crashed ? 0 : attitude.pitch;
+  const rollCmd = restDeck || crashed ? 0 : airborne ? filter.airRoll : attitude.roll;
+  const pitchCmd = restDeck || crashed ? 0 : airborne ? filter.airPitch : attitude.pitch;
   const busyPitch =
     Math.abs(attitude.pitch) > 8 || Math.abs(telemetry.pitchRate) > 36 || cues.frontBrake > 0.55 || cues.throttle > 0.75;
   const attitudeTau = restDeck ? ATTITUDE_TAU_REST : busyPitch ? 0.018 : ATTITUDE_TAU;

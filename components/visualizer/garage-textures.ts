@@ -11,6 +11,8 @@ type GarageTextures = {
   brushed: THREE.CanvasTexture;
   paint: THREE.CanvasTexture;
   carbon: THREE.CanvasTexture;
+  polishedCarbon: THREE.CanvasTexture;
+  grip: THREE.CanvasTexture;
   leather: THREE.CanvasTexture;
   cloud: THREE.CanvasTexture;
 };
@@ -23,6 +25,31 @@ function rng(seed: number) {
     s = (Math.imul(1664525, s) + 1013904223) >>> 0;
     return s / 4294967296;
   };
+}
+
+function paintGrip(ctx: CanvasRenderingContext2D, size: number) {
+  ctx.fillStyle = "#101010";
+  ctx.fillRect(0, 0, size, size);
+  const cells = 10;
+  const cell = size / cells;
+  for (let y = 0; y < cells; y++) {
+    for (let x = 0; x < cells; x++) {
+      const ox = (y % 2) * cell * 0.5;
+      const cx = x * cell + ox + cell * 0.5;
+      const cy = y * cell + cell * 0.5;
+      ctx.fillStyle = (x + y) % 2 === 0 ? "#8d8d8d" : "#6e6e6e";
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - cell * 0.32);
+      ctx.lineTo(cx + cell * 0.32, cy);
+      ctx.lineTo(cx, cy + cell * 0.32);
+      ctx.lineTo(cx - cell * 0.32, cy);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = "#070707";
+      ctx.lineWidth = Math.max(1, cell * 0.08);
+      ctx.stroke();
+    }
+  }
 }
 
 function canvasTexture(
@@ -189,6 +216,26 @@ function paintCarbon(ctx: CanvasRenderingContext2D, size: number) {
   }
 }
 
+/** Larger twill with a resin highlight so a close frame shot reads as clearcoated carbon. */
+function paintPolishedCarbon(ctx: CanvasRenderingContext2D, size: number) {
+  ctx.fillStyle = "#090909";
+  ctx.fillRect(0, 0, size, size);
+  const tow = 4;
+  for (let y = 0; y < size; y += tow) {
+    for (let x = 0; x < size; x += tow) {
+      const alt = ((x / tow) ^ (y / tow)) & 1;
+      ctx.fillStyle = alt ? "#1e1e1e" : "#0c0c0c";
+      ctx.fillRect(x, y, tow, tow);
+      ctx.strokeStyle = alt ? "rgba(255,255,255,0.22)" : "rgba(0,0,0,0.55)";
+      ctx.lineWidth = 0.6;
+      ctx.beginPath();
+      ctx.moveTo(x, y + tow);
+      ctx.lineTo(x + tow, y);
+      ctx.stroke();
+    }
+  }
+}
+
 function paintLeather(ctx: CanvasRenderingContext2D, size: number, rand: () => number) {
   ctx.fillStyle = "#1c2430";
   ctx.fillRect(0, 0, size, size);
@@ -234,6 +281,13 @@ export function garageTextures(): GarageTextures {
     brushed: canvasTexture(256, paintBrushed, 9),
     paint: canvasTexture(256, paintNoise, 13),
     carbon: canvasTexture(256, (ctx, size) => paintCarbon(ctx, size), 23),
+    grip: canvasTexture(512, (ctx, size) => paintGrip(ctx, size), 31),
+    polishedCarbon: (() => {
+      const map = canvasTexture(512, (ctx, size) => paintPolishedCarbon(ctx, size), 29);
+      map.wrapS = THREE.RepeatWrapping;
+      map.wrapT = THREE.RepeatWrapping;
+      return map;
+    })(),
     leather: canvasTexture(256, paintLeather, 17),
     cloud: canvasTexture(256, paintCloud, 19),
   };

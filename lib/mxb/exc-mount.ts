@@ -1,29 +1,23 @@
 /**
- * Where the rig is allowed to grab the EXC chassis.
+ * Where the rig is allowed to grab the CRF chassis.
  *
- * The numbers below are measured off the GLB's Orange_Metal frame in the same
- * space prepareExcBike leaves the bike in: leaned upright, yawed to face +Z,
- * and dropped until the lowest Orange_Metal **vertex** is y = 0 (not the
- * inflated AABB). Each entry is the lowest vertex of the paired outer rails
- * (|x| >= 0.07) in a 0.05 m slice of z.
+ * Measured off the prepared Honda frame in `public/models/honda-crf-450.glb`:
+ * lowest frame vertex at y = 0, bike centered on x and z. Each entry is the
+ * lowest vertex of the outer rails (|x| >= 0.05) in a 0.05 m slice of z.
+ * The spars taper and climb toward the steering head, so the two clamps are
+ * not the same width or height.
  *
- * Read it as the underside of the bike. The rails only exist in two stretches —
- * roughly z -0.20..-0.10 at the rear and z 0.04..0.10 ahead of the engine, with
- * a gap between where the skid area hangs down. A clamp has to land in one of
- * those stretches, and because the rails taper and climb toward the front, no
- * two clamps are the same width or the same height.
- *
- * If the model is ever re-exported these stop matching and the test fails,
- * which is the point.
+ * Re-run `node scripts/prepare-crf.mjs --write` and these stop matching.
  */
 export const FRAME_RAIL_PROFILE = [
-  { z: -0.2, x: 0.128, y: 0.031 },
-  { z: -0.15, x: 0.112, y: 0.016 },
-  { z: -0.1, x: 0.11, y: 0.01 },
-  { z: 0.04, x: 0.08, y: 0.011 },
-  { z: 0.05, x: 0.08, y: 0.011 },
-  { z: 0.08, x: 0.076, y: 0.014 },
-  { z: 0.1, x: 0.075, y: 0.02 },
+  { z: -0.225, x: 0.091, y: 0.017 },
+  { z: -0.175, x: 0.091, y: 0.013 },
+  { z: -0.125, x: 0.089, y: 0.012 },
+  { z: -0.075, x: 0.087, y: 0.009 },
+  { z: -0.025, x: 0.084, y: 0.005 },
+  { z: 0.025, x: 0.079, y: 0 },
+  { z: 0.075, x: 0.078, y: 0.014 },
+  { z: 0.125, x: 0.078, y: 0.036 },
 ] as const;
 
 /** Height of the bike's lowest frame point above the cradle group origin. */
@@ -37,8 +31,8 @@ export const RUBBER_CRUSH = 0.002;
 
 /** The two clamps, each sitting on a measured stretch of rail. */
 export const FRAME_CLAMPS = [
-  { id: "rear", z: -0.15, x: 0.112, lift: 0.016 },
-  { id: "front", z: 0.08, x: 0.076, lift: 0.014 },
+  { id: "rear", z: -0.175, x: 0.091, lift: 0.013 },
+  { id: "front", z: 0.075, x: 0.078, lift: 0.014 },
 ] as const;
 
 /** Rail width and height at a z, interpolated between measured slices. */

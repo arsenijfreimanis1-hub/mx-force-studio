@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import fs from "node:fs";
+import path from "node:path";
 import { findTrackMap, mimeForMap } from "@/lib/mxb/track-map";
+import { tgaToPng } from "@/lib/mxb/tga";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -21,11 +23,22 @@ export async function GET(request: Request) {
       trackName: hit.trackName,
       folder: hit.folder,
       file: hit.file,
+      bounds: hit.bounds,
     });
   }
   try {
-    const body = new Uint8Array(fs.readFileSync(hit.file));
-    return new NextResponse(body, {
+    const raw = fs.readFileSync(hit.file);
+    const ext = path.extname(hit.file).toLowerCase();
+    if (ext === ".tga") {
+      const png = tgaToPng(raw);
+      return new NextResponse(new Uint8Array(png), {
+        headers: {
+          "Content-Type": "image/png",
+          "Cache-Control": "public, max-age=60",
+        },
+      });
+    }
+    return new NextResponse(new Uint8Array(raw), {
       headers: {
         "Content-Type": mimeForMap(hit.file),
         "Cache-Control": "public, max-age=60",

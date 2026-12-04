@@ -10,6 +10,14 @@ export function BikePartsPanel({
   onToggleAssembly,
   onShowAll,
   onStrip,
+  revealing,
+  onReveal,
+  lightsOn,
+  lightDim,
+  lightTemp,
+  onLightsOn,
+  onLightDim,
+  onLightTemp,
   riderOn,
   onToggleRider,
 }: {
@@ -19,6 +27,14 @@ export function BikePartsPanel({
   onToggleAssembly: (assembly: string) => void;
   onShowAll: () => void;
   onStrip: () => void;
+  revealing: boolean;
+  onReveal: () => void;
+  lightsOn: boolean;
+  lightDim: number;
+  lightTemp: number;
+  onLightsOn: (on: boolean) => void;
+  onLightDim: (value: number) => void;
+  onLightTemp: (value: number) => void;
   riderOn: boolean;
   onToggleRider: () => void;
 }) {
@@ -55,6 +71,9 @@ export function BikePartsPanel({
           >
             Rider {riderOn ? "on" : "off"}
           </button>
+          <button type="button" className="text-[10px] text-amber-200/90" onClick={onReveal}>
+            {revealing ? "Playing" : "Reveal"}
+          </button>
           <button type="button" className="text-[10px] text-amber-200/90" onClick={onStrip}>
             Strip
           </button>
@@ -62,6 +81,37 @@ export function BikePartsPanel({
             Show all
           </button>
         </div>
+      </div>
+
+      <div className="grid gap-1 rounded border border-white/10 px-1.5 py-1">
+        <div className="flex items-center justify-between">
+          <p className="text-[10px] font-medium tracking-wide text-muted-foreground uppercase">Lights</p>
+          <button type="button" className="text-[10px] text-amber-200/90" onClick={() => onLightsOn(!lightsOn)}>
+            {lightsOn ? "on" : "off"}
+          </button>
+        </div>
+        <label className="grid grid-cols-[52px_1fr] items-center gap-1 text-[10px] text-muted-foreground">
+          Dim
+          <input
+            type="range"
+            min={0}
+            max={1}
+            step={0.01}
+            value={lightDim}
+            onChange={(event) => onLightDim(Number(event.target.value))}
+          />
+        </label>
+        <label className="grid grid-cols-[52px_1fr] items-center gap-1 text-[10px] text-muted-foreground">
+          Blue–yellow
+          <input
+            type="range"
+            min={0}
+            max={1}
+            step={0.01}
+            value={lightTemp}
+            onChange={(event) => onLightTemp(Number(event.target.value))}
+          />
+        </label>
       </div>
 
       {parts.length === 0 ? (

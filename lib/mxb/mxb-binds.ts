@@ -4,12 +4,19 @@ export type PadMap = {
   frontBrakeBtn: number;
   rearBrakeBtn: number;
   clutchBtn: number;
+  /** Optional dedicated analog axes (−1 when unset; use button value). */
+  throttleAxis: number;
+  frontBrakeAxis: number;
+  rearBrakeAxis: number;
+  clutchAxis: number;
   steerAxis: number;
   leanAxis: number;
   sitAxis: number;
   sitButton: number | null;
   invertLean: boolean;
   invertSit: boolean;
+  invertSteer: boolean;
+  deadzone: number;
   source: string;
 };
 
@@ -18,18 +25,68 @@ export const DEFAULT_PAD_MAP: PadMap = {
   frontBrakeBtn: 6,
   rearBrakeBtn: 4,
   clutchBtn: 0,
+  throttleAxis: 5,
+  frontBrakeAxis: 4,
+  rearBrakeAxis: -1,
+  clutchAxis: -1,
   steerAxis: 0,
   leanAxis: 2,
   sitAxis: 3,
   sitButton: 11,
   invertLean: false,
   invertSit: false,
+  invertSteer: false,
+  deadzone: 0.2,
   source: "Xbox / Standard Gamepad defaults (MX Bikes)",
 };
 
+const PAD_OVERRIDE_KEY = "mxb-pad-overrides-v1";
+
+export type PadOverrideStore = Record<string, Partial<PadMap>>;
+
+export function loadPadOverrides(): PadOverrideStore {
+  try {
+    if (typeof localStorage === "undefined") return {};
+    const raw = localStorage.getItem(PAD_OVERRIDE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object") return {};
+    return parsed as PadOverrideStore;
+  } catch {
+    return {};
+  }
+}
+
+export function savePadOverride(padId: string, patch: Partial<PadMap>) {
+  try {
+    if (typeof localStorage === "undefined") return;
+    const all = loadPadOverrides();
+    all[padId] = { ...all[padId], ...patch, source: patch.source ?? `Custom · ${padId.slice(0, 28)}` };
+    localStorage.setItem(PAD_OVERRIDE_KEY, JSON.stringify(all));
+  } catch {
+    /* ignore */
+  }
+}
+
+export function clearPadOverride(padId: string) {
+  try {
+    if (typeof localStorage === "undefined") return;
+    const all = loadPadOverrides();
+    delete all[padId];
+    localStorage.setItem(PAD_OVERRIDE_KEY, JSON.stringify(all));
+  } catch {
+    /* ignore */
+  }
+}
+
+export function mergePadMap(base: PadMap, override?: Partial<PadMap> | null): PadMap {
+  if (!override) return { ...base };
+  return { ...base, ...override };
+}
+
 function parseAxisIndex(raw: string): number | null {
   const n = Number.parseInt(raw, 10);
-  if (!Number.isFinite(n) || n < 0 || n > 7) return null;
+  if (!Number.isFinite(n) || n < 0 || n > 15) return null;
   return n;
 }
 
@@ -53,7 +110,10 @@ function namedAxis(token: string): number | null {
 
 function controlKind(lower: string) {
   const isLean = /rider.?lean|body.?lean|\blean\b|hang.?off|weight.?shift/.test(lower);
-  const isSit = /\bsit\b|\bstand\b|seat.?pos|rider.?pos|body.?up|rider.?height|\br3\b|stick.?click|rs.?click|right.?stick.?button|click.?stick/.test(lower);
+  const isSit =
+    /\bsit\b|\bstand\b|seat.?pos|rider.?pos|body.?up|rider.?height|\br3\b|stick.?click|rs.?click|right.?stick.?button|click.?stick/.test(
+      lower,
+    );
   const isSteer = /\bsteer\b|steering/.test(lower) && !/steer.?torque/.test(lower);
   const isThrottle = /throttle|accelerator|\bgas\b/.test(lower);
   const isFrontBrake = /front.?brake|brake.?front/.test(lower);
@@ -62,11 +122,20 @@ function controlKind(lower: string) {
   return { isLean, isSit, isSteer, isThrottle, isFrontBrake, isRearBrake, isClutch };
 }
 
-function applyControl(map: PadMap, kind: ReturnType<typeof controlKind>, axisIdx: number | null, buttonIdx: number | null) {
+function applyControl(
+  map: PadMap,
+  kind: ReturnType<typeof controlKind>,
+  axisIdx: number | null,
+  buttonIdx: number | null,
+) {
   if (axisIdx != null) {
     if (kind.isLean) map.leanAxis = axisIdx;
     else if (kind.isSit) map.sitAxis = axisIdx;
     else if (kind.isSteer) map.steerAxis = axisIdx;
+    else if (kind.isThrottle) map.throttleAxis = axisIdx;
+    else if (kind.isFrontBrake) map.frontBrakeAxis = axisIdx;
+    else if (kind.isRearBrake) map.rearBrakeAxis = axisIdx;
+    else if (kind.isClutch) map.clutchAxis = axisIdx;
   }
   if (buttonIdx != null) {
     if (kind.isThrottle) map.throttleBtn = buttonIdx;
@@ -82,7 +151,15 @@ export function applyBindLine(map: PadMap, line: string) {
   if (!t || t.startsWith("[")) return;
   const lower = t.toLowerCase();
   const kind = controlKind(lower);
-  if (!kind.isLean && !kind.isSit && !kind.isSteer && !kind.isThrottle && !kind.isFrontBrake && !kind.isRearBrake && !kind.isClutch) {
+  if (
+    !kind.isLean &&
+    !kind.isSit &&
+    !kind.isSteer &&
+    !kind.isThrottle &&
+    !kind.isFrontBrake &&
+    !kind.isRearBrake &&
+    !kind.isClutch
+  ) {
     return;
   }
 
@@ -99,6 +176,7 @@ export function applyBindLine(map: PadMap, line: string) {
   applyControl(map, kind, axisIdx, buttonIdx);
   if (kind.isLean && /invert|flip/.test(lower)) map.invertLean = true;
   if (kind.isSit && /invert|flip/.test(lower)) map.invertSit = true;
+  if (kind.isSteer && /invert|flip/.test(lower)) map.invertSteer = true;
 }
 
 export function parseBindsText(text: string, source: string): PadMap {

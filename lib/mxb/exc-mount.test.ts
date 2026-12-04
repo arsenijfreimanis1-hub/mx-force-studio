@@ -27,9 +27,10 @@ test("the rails taper and climb toward the front", () => {
   assert.notEqual(lifts[0], lifts[1]);
 });
 
-test("there is no rail to grab across the skid gap", () => {
-  assert.equal(railAt(-0.02), null);
-  assert.equal(railAt(0.6), null);
+test("rails only exist under the measured cradle span", () => {
+  assert.equal(railAt(-0.8), null);
+  assert.equal(railAt(0.7), null);
+  assert.ok(railAt(0), "the CRF rail runs through the middle of the chassis");
 });
 
 test("the bike's lowest frame point clears the stage", () => {

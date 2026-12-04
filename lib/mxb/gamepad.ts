@@ -14,11 +14,13 @@ export function getActivePadMap(): PadMap {
 /** Pedal 0–1 from the Standard Gamepad button, or a dedicated trigger axis. */
 export function trigger(gp: Gamepad, button: number, axis: number) {
   const btn = gp.buttons[button]?.value ?? 0;
-  const ax = gp.axes[axis];
   let fromAxis = 0;
-  if (typeof ax === "number" && Number.isFinite(ax)) {
-    if (ax >= 0 && ax <= 1.05) fromAxis = ax;
-    else if (ax >= -1.05 && ax <= 1.05) fromAxis = (ax + 1) / 2;
+  if (axis >= 0) {
+    const ax = gp.axes[axis];
+    if (typeof ax === "number" && Number.isFinite(ax)) {
+      if (ax >= 0 && ax <= 1.05) fromAxis = ax;
+      else if (ax >= -1.05 && ax <= 1.05) fromAxis = (ax + 1) / 2;
+    }
   }
   const v = Math.max(btn, fromAxis);
   return v < 0.02 ? 0 : Math.min(1, v);
@@ -27,6 +29,10 @@ export function trigger(gp: Gamepad, button: number, axis: number) {
 function stick(gp: Gamepad, axis: number, dead = 0.2) {
   const v = gp.axes[axis] ?? 0;
   return Math.abs(v) < dead ? 0 : v;
+}
+
+function padDead(map: PadMap) {
+  return Number.isFinite(map.deadzone) ? Math.max(0.02, Math.min(0.45, map.deadzone)) : 0.2;
 }
 
 export type BodyStick = {
@@ -42,8 +48,9 @@ export function idleBodyStick(): BodyStick {
 /** MX Bikes body-weight — right stick only. Left stick is steer. Click-in (R3) sits. */
 export function readBodyStick(gp: Gamepad | null, map: PadMap = activePadMap): BodyStick {
   if (!gp) return idleBodyStick();
-  const leanRaw = stick(gp, map.leanAxis, 0.12) * (map.invertLean ? 1 : -1);
-  const sitRaw = stick(gp, map.sitAxis, 0.12) * (map.invertSit ? -1 : 1);
+  const dz = Math.min(0.12, padDead(map) * 0.6);
+  const leanRaw = stick(gp, map.leanAxis, dz) * (map.invertLean ? 1 : -1);
+  const sitRaw = stick(gp, map.sitAxis, dz) * (map.invertSit ? -1 : 1);
   const clickSit = map.sitButton != null && gp.buttons[map.sitButton]?.pressed;
   const analogSit = sitRaw > 0.28;
   const analogStand = sitRaw < -0.28 ? Math.min(1, (-sitRaw - 0.28) * 1.5) : 0;
@@ -67,11 +74,19 @@ function clamp(n: number, min: number, max: number) {
  * Rest noise and a connected-but-idle pad must not drive the frame.
  */
 export function gamepadActive(gp: Gamepad, map: PadMap = activePadMap) {
-  if (trigger(gp, map.throttleBtn, 5) > 0.22 || trigger(gp, map.frontBrakeBtn, 4) > 0.22) return true;
-  if (Math.abs(stick(gp, map.steerAxis)) > 0.28) return true;
-  if (Math.abs(stick(gp, map.leanAxis)) > 0.28 || Math.abs(stick(gp, map.sitAxis)) > 0.28) return true;
-  if (gp.buttons[map.rearBrakeBtn]?.pressed) return true;
-  if (gp.buttons[map.clutchBtn]?.pressed) return true;
+  const dz = padDead(map);
+  if (
+    trigger(gp, map.throttleBtn, map.throttleAxis) > 0.22 ||
+    trigger(gp, map.frontBrakeBtn, map.frontBrakeAxis) > 0.22
+  ) {
+    return true;
+  }
+  if (trigger(gp, map.rearBrakeBtn, map.rearBrakeAxis) > 0.22) return true;
+  if (trigger(gp, map.clutchBtn, map.clutchAxis) > 0.22) return true;
+  if (Math.abs(stick(gp, map.steerAxis, dz)) > 0.28) return true;
+  if (Math.abs(stick(gp, map.leanAxis, dz)) > 0.28 || Math.abs(stick(gp, map.sitAxis, dz)) > 0.28) {
+    return true;
+  }
   if (map.sitButton != null && gp.buttons[map.sitButton]?.pressed) return true;
   return false;
 }
@@ -88,13 +103,15 @@ export function sandboxFromGamepad(
   steerLock = 40,
   map: PadMap = activePadMap,
 ): SandboxInputs {
-  const throttle = trigger(gp, map.throttleBtn, 5);
-  const frontBrake = trigger(gp, map.frontBrakeBtn, 4);
-  const rearBrake = gp.buttons[map.rearBrakeBtn]?.pressed ? 0.7 : 0;
-  const clutch = gp.buttons[map.clutchBtn]?.pressed ? 1 : 0;
-  const steer = -stick(gp, map.steerAxis) * steerLock;
-  const lean = stick(gp, map.leanAxis) * 38 * (map.invertLean ? -1 : 1);
-  const pitch = stick(gp, map.sitAxis) * 28 * (map.invertSit ? -1 : 1);
+  const dz = padDead(map);
+  const throttle = trigger(gp, map.throttleBtn, map.throttleAxis);
+  const frontBrake = trigger(gp, map.frontBrakeBtn, map.frontBrakeAxis);
+  const rearBrake = trigger(gp, map.rearBrakeBtn, map.rearBrakeAxis);
+  const clutch = trigger(gp, map.clutchBtn, map.clutchAxis);
+  const steerSign = map.invertSteer ? 1 : -1;
+  const steer = steerSign * stick(gp, map.steerAxis, dz) * steerLock;
+  const lean = stick(gp, map.leanAxis, dz) * 38 * (map.invertLean ? -1 : 1);
+  const pitch = stick(gp, map.sitAxis, dz) * 28 * (map.invertSit ? -1 : 1);
   const accel = throttle * 38 - frontBrake * 42 - rearBrake * 18;
   const speedKph = clamp(prev.speedKph + accel * dt, 0, 95);
   const rpm = clamp(1800 + throttle * 11000 + speedKph * 40, 900, 13200);
@@ -157,12 +174,13 @@ export function readPadTrace(gp: Gamepad | null, map: PadMap = activePadMap): Pa
   if (!gp) return idlePadTrace();
   const body = readBodyStick(gp, map);
   const sitAxis = rawAxis(gp, map.sitAxis) * (map.invertSit ? -1 : 1);
+  const steerRaw = rawAxis(gp, map.steerAxis) * (map.invertSteer ? -1 : 1);
   return {
-    throttle: trigger(gp, map.throttleBtn, 5),
-    frontBrake: trigger(gp, map.frontBrakeBtn, 4),
-    rearBrake: gp.buttons[map.rearBrakeBtn]?.pressed || (gp.buttons[map.rearBrakeBtn]?.value ?? 0) > 0.35 ? 1 : 0,
-    clutch: (gp.buttons[map.clutchBtn]?.value ?? 0) > 0.02 ? Math.min(1, gp.buttons[map.clutchBtn]!.value) : 0,
-    lx: rawAxis(gp, map.steerAxis),
+    throttle: trigger(gp, map.throttleBtn, map.throttleAxis),
+    frontBrake: trigger(gp, map.frontBrakeBtn, map.frontBrakeAxis),
+    rearBrake: trigger(gp, map.rearBrakeBtn, map.rearBrakeAxis),
+    clutch: trigger(gp, map.clutchBtn, map.clutchAxis),
+    lx: steerRaw,
     ly: rawAxis(gp, 1),
     rx: rawAxis(gp, map.leanAxis),
     ry: rawAxis(gp, map.sitAxis),
@@ -186,6 +204,24 @@ export function padTraceActive(pad: PadTrace) {
     Math.abs(pad.ry) > 0.08 ||
     Math.abs(pad.lean) > 0.04 ||
     pad.stand > 0.08
+  );
+}
+
+/** True when two pad snapshots are indistinguishable for HUD rendering. */
+export function samePadTrace(a: PadTrace, b: PadTrace, eps = 1e-3): boolean {
+  return (
+    a.connected === b.connected &&
+    Math.abs(a.throttle - b.throttle) < eps &&
+    Math.abs(a.frontBrake - b.frontBrake) < eps &&
+    Math.abs(a.rearBrake - b.rearBrake) < eps &&
+    Math.abs(a.clutch - b.clutch) < eps &&
+    Math.abs(a.lx - b.lx) < eps &&
+    Math.abs(a.ly - b.ly) < eps &&
+    Math.abs(a.rx - b.rx) < eps &&
+    Math.abs(a.ry - b.ry) < eps &&
+    Math.abs(a.sit - b.sit) < eps &&
+    Math.abs(a.lean - b.lean) < eps &&
+    Math.abs(a.stand - b.stand) < eps
   );
 }
 

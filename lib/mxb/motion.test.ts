@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  calibratedBrakePitchRad,
   createMotionFilter,
   clearPoseFromFloor,
   DEFAULT_FRAME_TRAVEL,
@@ -8,6 +9,7 @@ import {
   FLOOR_CLEAR_Y,
   FRAME_HALF_SPAN,
   FRAME_LOW_Y,
+  frontForkCompression,
   HUMAN_ANG_RS,
   HUMAN_LIN_MS,
   identityPose,
@@ -672,4 +674,93 @@ test("a riding surge washes home faster than a parked 1 G hold", () => {
   });
   for (let i = 0; i < 50; i++) pose = stepMotion(filter, cruise, 1 / 60);
   assert.ok(Math.abs(pose.z) < peak * 0.55, `home ${pose.z} peak ${peak}`);
+});
+
+test("airborne ballistic continuation preserves climb arc, yaw momentum, and avoids phantom mid-air sway/surge", () => {
+  const filter = createMotionFilter();
+  const ramp = sample({
+    speedMs: 18,
+    pitch: -14, // PiBoSo nose-up ramp angle
+    roll: -4,
+    yawRate: 35,
+    velocity: { x: 0, y: 5.5, z: 17 },
+    accelG: { x: 0, y: 1.5, z: 0.4 },
+    wheelMaterial: [3, 3],
+  });
+  for (let i = 0; i < 15; i++) stepMotion(filter, ramp, 1 / 60, STUDIO_TRAVEL);
+
+  // Leave ramp; telemetry zeroes velocity.y and yawRate mid-air (stale/dropped channels).
+  const air = sample({
+    speedMs: 18,
+    pitch: 0,
+    roll: 0,
+    yawRate: 0,
+    velocity: { x: 0, y: 0, z: 17 },
+    accelG: { x: 0.4, y: 0, z: 0.6 },
+    throttle: 0.9,
+    wheelMaterial: [0, 0],
+  });
+
+  let peakY = -Infinity;
+  let peakAt = 0;
+  let midYaw = 0;
+  let endPose = identityPose();
+  for (let i = 0; i < 90; i++) {
+    const p = stepMotion(filter, air, 1 / 60, STUDIO_TRAVEL);
+    if (p.y > peakY) {
+      peakY = p.y;
+      peakAt = i;
+    }
+    if (i === 18) midYaw = p.yaw;
+    endPose = p;
+  }
+
+  assert.ok(peakY > 0.05, `ballistic rise should lift heave, got peakY=${peakY}`);
+  assert.ok(peakAt > 5 && peakAt < 75, `apex should occur mid-flight, got frame ${peakAt}`);
+  assert.ok(endPose.y < peakY - 0.04, `gravity should pull bike down after apex, end=${endPose.y} peak=${peakY}`);
+  assert.ok(Math.abs(midYaw) > 0.03, `takeoff yaw momentum should carry in flight, midYaw=${midYaw}`);
+  assert.ok(Math.abs(endPose.x) < 0.05 && Math.abs(endPose.z) < 0.05, `no phantom mid-air sway/surge: ${JSON.stringify(endPose)}`);
+});
+
+test("braking curve calibrates fork dive so planted braking never produces an exaggerated stoppie", () => {
+  // Normal hard MX braking with rear wheel still on the ground and modest fork compression
+  const normalBrake = sample({
+    speedMs: 16,
+    frontBrake: 0.95,
+    rearBrake: 0.35,
+    pitch: 4, // 4° nose-down chassis pitch
+    accelG: { x: 0, y: 1.05, z: -1.1 },
+    suspLength: [0.16, 0.21],
+    wheelMaterial: [3, 3],
+  });
+  const planted = run(normalBrake, 0.8);
+  assert.ok(
+    Math.abs(planted.pitch) < (11 * Math.PI) / 180,
+    `planted braking should stay well under a stoppie, got ${((planted.pitch * 180) / Math.PI).toFixed(1)} deg`,
+  );
+
+  // Genuine stoppie telemetry (real nose-down pitch + deep fork compression + rear wheel off ground)
+  const stoppie = sample({
+    speedMs: 12,
+    frontBrake: 1,
+    pitch: 24,
+    accelG: { x: 0, y: 1.0, z: -1.4 },
+    suspLength: [0.07, 0.24],
+    wheelMaterial: [3, 0],
+  });
+  const realStoppie = run(stoppie, 0.8);
+  assert.ok(
+    realStoppie.pitch < -(18 * Math.PI) / 180,
+    `real stoppie telemetry should still pitch steeply forward, got ${((realStoppie.pitch * 180) / Math.PI).toFixed(1)} deg`,
+  );
+
+  assert.equal(frontForkCompression(sample({ suspLength: [0.205, 0.208] })), 0);
+  assert.ok(frontForkCompression(sample({ suspLength: [0.1, 0.208] })) > 0.45);
+  const divePlanted = calibratedBrakePitchRad(
+    normalBrake,
+    { throttle: 0, frontBrake: 0.95, rearBrake: 0.35, rearContact: true },
+    0,
+    1,
+  );
+  assert.ok(Math.abs(divePlanted) < (4 * Math.PI) / 180, `calibrated planted extra dive ${divePlanted}`);
 });
