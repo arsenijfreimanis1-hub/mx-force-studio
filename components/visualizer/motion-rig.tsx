@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import * as THREE from "three";
 import type { RigPose } from "@/lib/mxb/motion";
 import { DECK_CENTER_Y, DECK_THICKNESS } from "@/lib/mxb/bike";
+import { rigPitchToThreeX, rigRollToThreeZ } from "@/lib/mxb/steering";
 
 const DEG = Math.PI / 180;
 
@@ -117,8 +118,10 @@ export function MotionRig({
   structureVisible?: boolean;
 }) {
   const yaw = pose.yaw * DEG;
-  const pitch = pose.pitch * DEG;
-  const roll = pose.roll * DEG;
+  // +pitch = nose up -> -Rx lifts +Z; -roll = right lean -> +Rz leans top toward -X (right).
+  // Both front and rear bike segments are children of this single shared roll group.
+  const pitch = rigPitchToThreeX(pose.pitch);
+  const roll = rigRollToThreeZ(pose.roll);
   const pitchPin = rotateX([0, -0.02, -0.15], pitch);
   const rollPin = rotateZ([0.11, -0.015, 0.1], roll);
   const show = structureVisible;

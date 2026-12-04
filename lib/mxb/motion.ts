@@ -1,3 +1,5 @@
+import { DEFAULT_WHEELBASE_M, GRAVITY } from "./bike";
+import { REST_SUSP } from "./defaults";
 import type { Telemetry } from "./types";
 
 /**
@@ -84,9 +86,39 @@ export type RigMemory = {
   haveAy: boolean;
   /** Armed while a fall is coming, through the hit, until the bike is calm. */
   fallArmed: boolean;
+  /** Airborne ballistic & rotational momentum state preserved from last ground contact. */
+  wasAirborne: boolean;
+  airTime: number;
+  airVy: number;
+  airHeight: number;
+  launchYaw: number;
+  airPitch: number;
+  airRoll: number;
+  airYaw: number;
+  airPitchRate: number;
+  airRollRate: number;
+  airYawRate: number;
+  prevAirPitch: number;
+  prevAirRoll: number;
+  prevAirYaw: number;
+  prevAirVelY: number;
+  haveGround: boolean;
+  lastGroundVelY: number;
+  lastGroundPitch: number;
+  lastGroundRoll: number;
+  lastGroundYaw: number;
+  lastGroundPitchRate: number;
+  lastGroundRollRate: number;
+  lastGroundYawRate: number;
 };
 
 const DEG = Math.PI / 180;
+
+function wrapDeg(angle: number) {
+  let a = (((angle + 180) % 360) + 360) % 360 - 180;
+  if (a < -180) a += 360;
+  return a;
+}
 
 function channel(): Channel {
   return { y: 0, x: 0 };
@@ -111,6 +143,29 @@ export function createRigMemory(): RigMemory {
     prevAy: 1,
     haveAy: false,
     fallArmed: false,
+    wasAirborne: false,
+    airTime: 0,
+    airVy: 0,
+    airHeight: 0,
+    launchYaw: 0,
+    airPitch: 0,
+    airRoll: 0,
+    airYaw: 0,
+    airPitchRate: 0,
+    airRollRate: 0,
+    airYawRate: 0,
+    prevAirPitch: 0,
+    prevAirRoll: 0,
+    prevAirYaw: 0,
+    prevAirVelY: 0,
+    haveGround: false,
+    lastGroundVelY: 0,
+    lastGroundPitch: 0,
+    lastGroundRoll: 0,
+    lastGroundYaw: 0,
+    lastGroundPitchRate: 0,
+    lastGroundRollRate: 0,
+    lastGroundYawRate: 0,
   };
 }
 
@@ -214,7 +269,197 @@ function seedFilters(mem: RigMemory, t: Telemetry) {
   mem.unmatched = unmatched;
 }
 
+/**
+ * Normalized front fork compression past static sag (0 = at/above sag, 1 = bottomed).
+ */
+export function frontForkCompression(t: Telemetry): number {
+  return clamp((REST_SUSP[0] - t.suspLength[0]) / REST_SUSP[0], 0, 1);
+}
+
+/**
+ * Calibrated longitudinal tilt cue (degrees).
+ * Positive acceleration retains washout tilt; braking is calibrated against
+ * actual front suspension compression and real chassis pitch so light/normal
+ * fork dive in MX Bikes does not over-pitch into a false stoppie.
+ */
+export function calibratedLongitudinalTiltDeg(t: Telemetry, unmatched: number): number {
+  const clamped = clamp(unmatched, -1.2, 1.2);
+  if (clamped >= 0) {
+    return Math.atan(clamped) * (180 / Math.PI) * 0.22;
+  }
+  const frontComp = frontForkCompression(t);
+  const rearPlanted = t.wheelMaterial[1] > 0;
+  const suspDiveDeg = clamp(
+    Math.atan(
+      ((REST_SUSP[0] - t.suspLength[0]) - (REST_SUSP[1] - t.suspLength[1])) / DEFAULT_WHEELBASE_M,
+    ) *
+      (180 / Math.PI),
+    0,
+    10,
+  );
+  // Keep brake tilt proportional to real fork compression rather than piling
+  // full car-style washout tilt on top of chassis pitch.
+  const brakeGain = 0.025 + 0.055 * frontComp;
+  const rawTilt = Math.atan(clamped) * (180 / Math.PI) * brakeGain;
+  if (!rearPlanted) return rawTilt;
+  // With both wheels on the ground, cap extra washout dive near the real fork dive.
+  const maxExtraDive = Math.max(1.2, suspDiveDeg * 0.6 + 1.0);
+  return Math.max(rawTilt, -maxExtraDive);
+}
+
+function enterAirborne(mem: RigMemory, t: Telemetry) {
+  const launchPitch = Math.abs(t.pitch) > 0.5 || !mem.haveGround ? t.pitch : mem.lastGroundPitch;
+  const launchRoll = Math.abs(t.roll) > 0.5 || !mem.haveGround ? t.roll : mem.lastGroundRoll;
+  const launchYaw = mem.haveGround ? mem.lastGroundYaw : t.yaw;
+
+  let launchVy = t.velocity.y;
+  if (Math.abs(launchVy) < 0.05) {
+    if (mem.haveGround && Math.abs(mem.lastGroundVelY) > 0.05) {
+      launchVy = mem.lastGroundVelY;
+    } else if (launchPitch > 2 && t.speedMs > 1) {
+      launchVy = t.speedMs * Math.sin(clamp(launchPitch, 0, 45) * DEG);
+    }
+  }
+
+  mem.wasAirborne = true;
+  mem.airTime = 0;
+  mem.airVy = launchVy;
+  mem.airHeight = 0;
+  mem.launchYaw = launchYaw;
+  mem.airPitch = launchPitch;
+  mem.airRoll = launchRoll;
+  mem.airYaw = wrapDeg(t.yaw - launchYaw);
+  mem.airPitchRate = Math.abs(t.pitchRate) > 0.5 ? t.pitchRate : mem.lastGroundPitchRate;
+  mem.airRollRate = Math.abs(t.rollRate) > 0.5 ? t.rollRate : mem.lastGroundRollRate;
+  mem.airYawRate = Math.abs(t.yawRate) > 0.5 ? t.yawRate : mem.lastGroundYawRate;
+  mem.prevAirPitch = t.pitch;
+  mem.prevAirRoll = t.roll;
+  mem.prevAirYaw = t.yaw;
+  mem.prevAirVelY = t.velocity.y;
+  mem.unmatched = 0;
+}
+
+function recordGroundState(mem: RigMemory, t: Telemetry) {
+  mem.haveGround = true;
+  mem.lastGroundVelY = t.velocity.y;
+  mem.lastGroundPitch = t.pitch;
+  mem.lastGroundRoll = t.roll;
+  mem.lastGroundYaw = t.yaw;
+  mem.lastGroundPitchRate = t.pitchRate;
+  mem.lastGroundRollRate = t.rollRate;
+  mem.lastGroundYawRate = t.yawRate;
+}
+
+function airborneCommands(mem: RigMemory, t: Telemetry, dt: number): RigPose {
+  if (!mem.wasAirborne) enterAirborne(mem, t);
+  mem.airTime += dt;
+
+  // Ballistic vertical motion under gravity. Between telemetry packets (or when
+  // velocity.y is not populated), gravity propagates airVy continuously; when
+  // live telemetry updates velocity.y, reconcile gently so real jumps stay locked.
+  mem.airVy = clamp(mem.airVy - GRAVITY * dt, -25, 25);
+  const velYChanged = Math.abs(t.velocity.y - mem.prevAirVelY) > 1e-3;
+  if (velYChanged || (Math.abs(t.velocity.y) > 0.05 && mem.airTime < 0.06)) {
+    mem.airVy = stepLowpass(mem.airVy, t.velocity.y, dt, 0.1);
+  }
+  mem.prevAirVelY = t.velocity.y;
+  mem.airHeight = clamp(mem.airHeight + mem.airVy * dt, -4, 6);
+
+  // Coherent ballistic heave: rises with upward launch velocity, crests at apex,
+  // and descends smoothly under gravity without mid-air washout collapse.
+  const heave = clamp(
+    mem.airVy * 0.018 + mem.airHeight * 0.022,
+    -ACTUATOR_LIMIT.heave,
+    ACTUATOR_LIMIT.heave,
+  );
+
+  // Rotational momentum from last ground contact + controlled air stabilization.
+  // Aerodynamic/gyroscopic damping prevents uncontrolled tumbling/flailing.
+  const rotDamp = Math.exp(-dt * 1.4);
+  const pitchMoved = Math.abs(t.pitch - mem.prevAirPitch) > 1e-3;
+  const rollMoved = Math.abs(t.roll - mem.prevAirRoll) > 1e-3;
+  const yawMoved = Math.abs(wrapDeg(t.yaw - mem.prevAirYaw)) > 1e-3;
+
+  if (Math.abs(t.pitchRate) > 0.5) {
+    mem.airPitchRate = stepLowpass(mem.airPitchRate, clamp(t.pitchRate, -240, 240), dt, 0.06);
+  } else {
+    mem.airPitchRate *= rotDamp;
+  }
+  if (Math.abs(t.rollRate) > 0.5) {
+    mem.airRollRate = stepLowpass(mem.airRollRate, clamp(t.rollRate, -320, 320), dt, 0.06);
+  } else {
+    mem.airRollRate *= rotDamp;
+  }
+  if (Math.abs(t.yawRate) > 0.5) {
+    mem.airYawRate = stepLowpass(mem.airYawRate, clamp(t.yawRate, -240, 240), dt, 0.08);
+  } else {
+    mem.airYawRate *= rotDamp;
+  }
+
+  // Integrate rotational momentum, then fuse with telemetry attitude so live
+  // air corrections/whips track smoothly without freezing or snapping.
+  mem.airPitch += mem.airPitchRate * dt;
+  mem.airRoll += mem.airRollRate * dt;
+  mem.airYaw += mem.airYawRate * dt;
+
+  const pitchTau = pitchMoved || Math.abs(mem.airPitchRate) < 1 ? 0.07 : 0.35;
+  const rollTau = rollMoved || Math.abs(mem.airRollRate) < 1 ? 0.07 : 0.35;
+  mem.airPitch = stepLowpass(mem.airPitch, clamp(t.pitch, -65, 65), dt, pitchTau);
+  mem.airRoll = stepLowpass(mem.airRoll, clamp(t.roll, -85, 85), dt, rollTau);
+
+  const yawDelta = wrapDeg(t.yaw - mem.launchYaw);
+  if (yawMoved || Math.abs(yawDelta) > 0.5) {
+    mem.airYaw = stepLowpass(mem.airYaw, yawDelta, dt, 0.1);
+  } else {
+    // Hold momentum smoothly and gently bleed extreme static yaw offset.
+    mem.airYaw = stepLowpass(mem.airYaw, clamp(mem.airYaw, -ACTUATOR_LIMIT.yaw, ACTUATOR_LIMIT.yaw), dt, 0.6);
+  }
+
+  mem.prevAirPitch = t.pitch;
+  mem.prevAirRoll = t.roll;
+  mem.prevAirYaw = t.yaw;
+
+  // No ground reaction forces in free fall — smoothly center linear surge/sway
+  // instead of injecting phantom -tan(roll) / -sin(pitch) gravity terms.
+  const surge = stepLowpass(mem.pose.surge, 0, dt, 0.35);
+  const sway = stepLowpass(mem.pose.sway, 0, dt, 0.35);
+
+  // Keep ground washout filters quietly synced so touchdown is glitch-free.
+  seed(mem.surge, 0);
+  seed(mem.sway, 0);
+  seed(mem.heave, t.accelG.y - 1);
+  seed(mem.yaw, t.yawRate);
+  seed(mem.pitchRate, t.pitchRate);
+  seed(mem.rollRate, t.rollRate);
+  mem.unmatched = 0;
+
+  return {
+    yaw: clamp(mem.airYaw, -ACTUATOR_LIMIT.yaw, ACTUATOR_LIMIT.yaw),
+    surge: clamp(surge, -ACTUATOR_LIMIT.surge, ACTUATOR_LIMIT.surge),
+    sway: clamp(sway, -ACTUATOR_LIMIT.sway, ACTUATOR_LIMIT.sway),
+    heave,
+    pitch: clamp(mem.airPitch, -ACTUATOR_LIMIT.pitch, ACTUATOR_LIMIT.pitch),
+    roll: clamp(mem.airRoll, -ACTUATOR_LIMIT.roll, ACTUATOR_LIMIT.roll),
+  };
+}
+
 function commands(mem: RigMemory, t: Telemetry, dt: number): RigPose {
+  if (!onGround(t)) {
+    return airborneCommands(mem, t, dt);
+  }
+
+  if (mem.wasAirborne) {
+    mem.wasAirborne = false;
+    mem.airTime = 0;
+    mem.airHeight = 0;
+    seed(mem.sway, t.accelG.x + Math.tan(clamp(t.roll, -70, 70) * DEG));
+    seed(mem.surge, t.accelG.z - Math.sin(mem.pose.pitch * DEG));
+    seed(mem.yaw, t.yawRate);
+    seed(mem.pitchRate, t.pitchRate);
+    seed(mem.rollRate, t.rollRate);
+  }
+  recordGroundState(mem, t);
+
   const rollRad = clamp(t.roll, -70, 70) * DEG;
   const pitchRad = clamp(t.pitch, -50, 50) * DEG;
   const moving = motionCueScale(t);
@@ -243,8 +488,12 @@ function commands(mem: RigMemory, t: Telemetry, dt: number): RigPose {
   );
 
   mem.unmatched = stepLowpass(mem.unmatched, unmatched, dt, 0.7);
-  const tiltDeg = Math.atan(clamp(mem.unmatched, -1.2, 1.2)) * (180 / Math.PI) * 0.22;
-  const pitchKick = 0.012 * soften * stepHighpass(mem.pitchRate, t.pitchRate, dt, 0.2);
+  const tiltDeg = calibratedLongitudinalTiltDeg(t, mem.unmatched);
+  const rawPitchKick = 0.012 * soften * stepHighpass(mem.pitchRate, t.pitchRate, dt, 0.2);
+  // Attenuate downward braking pitch kick when both wheels are planted so sudden
+  // front-brake grabs do not spike into a stoppie.
+  const brakingDown = rawPitchKick < 0 && t.frontBrake > 0.05 && t.wheelMaterial[1] > 0;
+  const pitchKick = brakingDown ? rawPitchKick * 0.35 : rawPitchKick;
   const rollKick = 0.01 * soften * stepHighpass(mem.rollRate, t.rollRate, dt, 0.2);
 
   const pitch = clamp(t.pitch + tiltDeg + pitchKick, -ACTUATOR_LIMIT.pitch, ACTUATOR_LIMIT.pitch);
@@ -263,18 +512,22 @@ function commands(mem: RigMemory, t: Telemetry, dt: number): RigPose {
 
 export function stepRig(mem: RigMemory, t: Telemetry, dt: number, home: boolean): RigPose {
   const step = Math.min(Math.max(dt, 0), 0.05);
-  if (!home && mem.wasHome) seedFilters(mem, t);
+  if (!home && mem.wasHome) {
+    seedFilters(mem, t);
+    mem.wasAirborne = false;
+    mem.haveGround = false;
+  }
   mem.wasHome = home;
 
   const airborne = !onGround(t);
   const pcgi = updatePcgi(mem, t, step);
   const target = home ? basePose() : commands(mem, t, step);
-  // Full PCGI leaves about 30% of the linear rate. Pitch/roll keep full RATE
-  // in the air so the deck matches the bike within ROM.
+  // Full PCGI leaves about 30% of the linear rate. Pitch/roll/yaw keep full RATE
+  // in the air so the deck stays coherent and responsive within ROM.
   const linearScale = home ? HOME_RATE : 1 - 0.7 * pcgi;
   const next = basePose();
   (Object.keys(target) as ActuatorId[]).forEach((id) => {
-    const attitude = id === "pitch" || id === "roll";
+    const attitude = id === "pitch" || id === "roll" || id === "yaw";
     const scale = home ? HOME_RATE : attitude && airborne ? 1 : linearScale;
     next[id] = slew(mem.pose[id], target[id], RATE[id] * scale, step);
   });

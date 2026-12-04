@@ -3,10 +3,19 @@ import { test } from "node:test";
 import { DEFAULT_SANDBOX, restTelemetry } from "./defaults";
 import { SCENARIOS, telemetryForScenario } from "./demo";
 import { buildForceModel } from "./forces";
-import { ACTUATOR_LIMIT, basePose } from "./motion";
+import { ACTUATOR_LIMIT, basePose, calibratedLongitudinalTiltDeg, frontForkCompression } from "./motion";
 import { frameAt, recordingDuration, type RecordingFrame } from "./recording";
 import { neutralRider, riderPose } from "./rider";
 import { createSim, stepSim } from "./sim";
+import {
+  computeBikeFrameHierarchy,
+  computeSteeringLinkage,
+  FORK_HALF_SPACING_M,
+  rigPitchToThreeX,
+  rigRollToThreeZ,
+  STEERING_RAKE_RAD,
+  TRIPLE_CLAMP_OFFSET_M,
+} from "./steering";
 import type { Telemetry } from "./types";
 
 function run(telemetry: Telemetry, seconds: number, dt = 0.02) {
@@ -475,4 +484,137 @@ test("replay holds the recorded frame until the next sample", () => {
   assert.equal(frameAt(frames, 2)?.pcgi, 0.2);
   assert.equal(recordingDuration(frames), 0.5);
   assert.equal(frameAt([], 1), null);
+});
+
+test("airborne jump preserves launch velocity, follows gravity arc, and carries rotational momentum without phantom sway", () => {
+  const sim = createSim();
+  // Climb a jump face at speed with upward velocity and slight whip yaw/pitch rate.
+  const ramp = restTelemetry({
+    speedMs: 20,
+    wheelSpeed: [20, 20.5],
+    velocity: { x: 0, y: 5.5, z: 19.2 },
+    accelG: { x: 0, y: 1.4, z: 0.2 },
+    pitch: 15,
+    pitchRate: -18,
+    roll: 6,
+    rollRate: 25,
+    yaw: 10,
+    yawRate: 30,
+    wheelMaterial: [3, 3],
+  });
+  for (let i = 0; i < 15; i++) stepSim(sim, ramp, 0.02);
+
+  // Leave the lip: telemetry gives 0g free-fall and zeroed wheel contact.
+  const airBase = restTelemetry({
+    speedMs: 20,
+    wheelSpeed: [19, 20],
+    velocity: { x: 0, y: 0, z: 19.2 },
+    accelG: { x: 0, y: 0.02, z: 0.01 },
+    pitch: 15,
+    pitchRate: 0,
+    roll: 12,
+    rollRate: 0,
+    yaw: 10,
+    yawRate: 0,
+    wheelMaterial: [0, 0],
+    suspLength: [0.305, 0.31],
+  });
+
+  // Immediately after takeoff: launch velocity drives heave UP, and rotational momentum carries yaw.
+  let early = stepSim(sim, airBase, 0.02);
+  for (let i = 0; i < 6; i++) early = stepSim(sim, airBase, 0.02);
+  assert.ok(early.pose.heave > 0.03, `expected positive launch heave, got ${early.pose.heave}`);
+  assert.ok(early.pose.yaw > 2, `expected preserved yaw momentum, got ${early.pose.yaw}`);
+  assert.ok(Math.abs(early.pose.sway) < 0.02, `expected no phantom mid-air sway, got ${early.pose.sway}`);
+
+  // Later in flight: gravity reverses airVy and brings heave down coherently.
+  let late = early;
+  for (let i = 0; i < 55; i++) late = stepSim(sim, airBase, 0.02);
+  assert.ok(late.pose.heave < -0.02, `expected gravity descent heave, got ${late.pose.heave}`);
+  assert.equal(late.crash.crashed, false);
+});
+
+test("braking pitch is calibrated to real front fork compression instead of full stoppie", () => {
+  // Moderate MX braking: forks compress slightly (0.205 -> 0.165m), chassis pitches -4 deg.
+  const lightBrake = restTelemetry({
+    speedMs: 18,
+    wheelSpeed: [16, 17],
+    accelG: { x: 0, y: 1.05, z: -0.95 },
+    pitch: -4,
+    frontBrake: 0.85,
+    rearBrake: 0.3,
+    suspLength: [0.165, 0.22],
+    wheelMaterial: [3, 3],
+  });
+  assert.ok(frontForkCompression(lightBrake) < 0.25);
+  assert.ok(Math.abs(calibratedLongitudinalTiltDeg(lightBrake, -0.95)) < 3.0);
+
+  const view = run(lightBrake, 2);
+  // Must stay near real ~-4 to -6.5 deg pitch, NOT a -15..-20 deg stoppie.
+  assert.ok(view.pose.pitch < -3.5, `expected slight nose dip, got ${view.pose.pitch}`);
+  assert.ok(view.pose.pitch > -7.5, `over-pitched into stoppie: ${view.pose.pitch}`);
+
+  // Genuine stoppie telemetry (deep fork compression + rear off ground + steep chassis pitch) still pitches steeply.
+  const realStoppie = restTelemetry({
+    speedMs: 12,
+    wheelSpeed: [11, 8],
+    accelG: { x: 0, y: 1.0, z: -1.1 },
+    pitch: -18,
+    frontBrake: 1,
+    suspLength: [0.05, 0.31],
+    wheelMaterial: [3, 0],
+  });
+  const stoppieView = run(realStoppie, 1.5);
+  assert.ok(stoppieView.pose.pitch < -15, `real stoppie should pitch steeply, got ${stoppieView.pose.pitch}`);
+});
+
+test("two-arm triple-clamp steering yaws front axle around the real raked stem axis", () => {
+  const straight = computeSteeringLinkage(0, 0, STEERING_RAKE_RAD);
+  const left = computeSteeringLinkage(25, 0, STEERING_RAKE_RAD);
+  const right = computeSteeringLinkage(-25, 0, STEERING_RAKE_RAD);
+  const compressed = computeSteeringLinkage(0, 0.08, STEERING_RAKE_RAD);
+
+  // Raked steering stem axis tilts backward (+Y up, -Z back).
+  assert.ok(straight.stemAxis.y > 0.85 && straight.stemAxis.z < -0.35);
+
+  // Twin fork clamps maintain exact fork spacing and triple-clamp offset distance from stem axis.
+  const mountRadius = Math.hypot(FORK_HALF_SPACING_M, TRIPLE_CLAMP_OFFSET_M);
+  const leftUpperR = Math.hypot(left.upperLeftMount.x, left.upperLeftMount.z);
+  const rightUpperR = Math.hypot(left.upperRightMount.x, left.upperRightMount.z);
+  assert.ok(Math.abs(leftUpperR - mountRadius) < 1e-6);
+  assert.ok(Math.abs(rightUpperR - mountRadius) < 1e-6);
+
+  // Left and right steer are symmetric around the stem axis and displace axle laterally.
+  assert.ok(Math.abs(left.axleCenter.x + right.axleCenter.x) < 1e-6);
+  assert.ok(Math.abs(left.axleCenter.z - right.axleCenter.z) < 1e-6);
+  assert.ok(left.axleCenter.x > 0.01, `left steer axle x ${left.axleCenter.x}`);
+  assert.ok(right.axleCenter.x < -0.01, `right steer axle x ${right.axleCenter.x}`);
+
+  // Fork compression slides the axle UP along the fork axis.
+  assert.ok(compressed.axleCenter.y > straight.axleCenter.y + 0.075);
+});
+
+test("front and rear frame segments share identical roll on right and left lean", () => {
+  const rightLean = restTelemetry({ roll: -28, pitch: 4, steer: -12, speedMs: 15, wheelSpeed: [15, 15] });
+  const rightHierarchy = computeBikeFrameHierarchy(rightLean, { pitch: 4, roll: -28 }, true);
+  assert.equal(rightHierarchy.frontRollRad, rightHierarchy.rearRollRad);
+  assert.equal(rightHierarchy.rearRollRad, rightHierarchy.frameRollRad);
+  // Right lean (roll < 0) maps to positive Three.js Rz (tilts +Y top toward -X rider right).
+  assert.ok(rigRollToThreeZ(-28) > 0);
+  // Nose up (pitch > 0) maps to negative Three.js Rx (lifts +Z front upward).
+  assert.ok(rigPitchToThreeX(12) < 0);
+
+  const leftLean = restTelemetry({ roll: 30, pitch: -5, steer: 10, speedMs: 15, wheelSpeed: [15, 15] });
+  const leftHierarchy = computeBikeFrameHierarchy(leftLean, { pitch: -5, roll: 30 }, true);
+  assert.equal(leftHierarchy.frontRollRad, leftHierarchy.rearRollRad);
+  assert.ok(rigRollToThreeZ(30) < 0);
+
+  // Demo right-berm produces clean right lean without inverted lateral G sway.
+  const sim = createSim();
+  let view = stepSim(sim, telemetryForScenario("right-berm", 0, DEFAULT_SANDBOX), 0);
+  for (let i = 1; i <= 100; i++) {
+    view = stepSim(sim, telemetryForScenario("right-berm", i * 0.02, DEFAULT_SANDBOX), 0.02);
+  }
+  assert.ok(view.pose.roll < -20, `right-berm roll ${view.pose.roll}`);
+  assert.ok(Math.abs(view.pose.sway) < 0.02, `right-berm sway ${view.pose.sway}`);
 });

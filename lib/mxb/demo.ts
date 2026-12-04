@@ -122,15 +122,15 @@ export function telemetryForScenario(id: ScenarioId, time: number, sandbox: Sand
         rpm: 5400,
         gear: 3,
         speedMs: speed,
-        accelG: { x: 0.05 * wave, y: 1.15, z: lerp(-0.7, -1.15, pulse) },
-        pitch: lerp(-4, -9, pulse),
-        suspLength: [0.11, 0.26],
-        suspVelocity: [-0.12, 0.05],
+        accelG: { x: 0.05 * wave, y: 1.08, z: lerp(-0.6, -1.0, pulse) },
+        pitch: lerp(-2.5, -5.5, pulse),
+        suspLength: [lerp(0.18, 0.145, pulse), lerp(0.215, 0.235, pulse)],
+        suspVelocity: [-0.08, 0.04],
         throttle: 0,
-        frontBrake: lerp(0.55, 1, pulse),
+        frontBrake: lerp(0.55, 0.95, pulse),
         rearBrake: 0.35,
-        wheelSpeed: [speed * 0.72, speed * 0.88],
-        brakePressureKpa: [1400, 420],
+        wheelSpeed: [speed * 0.82, speed * 0.92],
+        brakePressureKpa: [1250, 420],
         steerTorqueNm: 4,
       });
     }
@@ -159,7 +159,7 @@ export function telemetryForScenario(id: ScenarioId, time: number, sandbox: Sand
         rpm: 10400,
         gear: 3,
         speedMs: speed,
-        accelG: { x: -0.78 + wave * 0.1, y: 1.2, z: 0.22 },
+        accelG: { x: 0.78 + wave * 0.1, y: 1.2, z: 0.22 },
         roll: lean,
         steer: 11,
         throttle: 0.7,
@@ -190,22 +190,67 @@ export function telemetryForScenario(id: ScenarioId, time: number, sandbox: Sand
         wheelSpeed: [speed, speed],
       });
     }
-    case "jump":
+    case "jump": {
+      // Smooth repeating jump: 0.55s takeoff ramp, 1.15s ballistic flight, 0.5s landing roll-out.
+      const cycle = t % 2.2;
+      if (cycle < 0.55) {
+        const u = cycle / 0.55;
+        return restTelemetry({
+          time: t,
+          rpm: lerp(9600, 12200, u),
+          gear: 4,
+          speedMs: 21,
+          velocity: { x: 0, y: lerp(0.5, 5.4, u), z: 20.3 },
+          accelG: { x: 0, y: lerp(1.15, 1.55, u), z: 0.28 },
+          pitch: lerp(4, 16, u),
+          pitchRate: 22,
+          suspLength: [lerp(0.19, 0.17, u), lerp(0.18, 0.15, u)],
+          throttle: 0.75,
+          wheelSpeed: [21, 21.6],
+          wheelMaterial: [3, 3],
+        });
+      }
+      if (cycle < 1.7) {
+        const airT = cycle - 0.55;
+        const vy = 5.4 - 9.80665 * airT;
+        const arc = airT / 1.15;
+        const whip = Math.sin(arc * Math.PI);
+        return restTelemetry({
+          time: t,
+          rpm: 11400 - arc * 1600,
+          gear: 4,
+          speedMs: 20.5,
+          velocity: { x: 0, y: vy, z: 20.2 },
+          accelG: { x: 0, y: 0.04, z: 0.02 },
+          pitch: lerp(16, -9, arc),
+          pitchRate: -21.7,
+          roll: whip * 12,
+          rollRate: Math.cos(arc * Math.PI) * 32,
+          yaw: whip * 8,
+          yawRate: Math.cos(arc * Math.PI) * 22,
+          suspLength: [0.305, 0.31],
+          suspVelocity: [0, 0],
+          throttle: 0.2,
+          wheelSpeed: [19, 20],
+          wheelMaterial: [0, 0],
+          steer: -whip * 10,
+        });
+      }
+      const u = (cycle - 1.7) / 0.5;
       return restTelemetry({
         time: t,
-        rpm: 11800,
+        rpm: 8600,
         gear: 4,
-        speedMs: 21,
-        accelG: { x: 0.04 * wave, y: 0.06, z: 0.04 },
-        pitch: 8 + wave * 4,
-        roll: wave * 3,
-        suspLength: [0.305, 0.31],
-        suspVelocity: [0, 0],
-        throttle: 0.25,
-        wheelSpeed: [18, 19],
-        wheelMaterial: [0, 0],
-        steer: wave * 6,
+        speedMs: 20,
+        velocity: { x: 0, y: lerp(-1.2, 0, u), z: 20 },
+        accelG: { x: 0, y: lerp(1.8, 1.0, u), z: 0.1 },
+        pitch: lerp(-6, 1, u),
+        suspLength: [lerp(0.13, 0.205, u), lerp(0.12, 0.208, u)],
+        throttle: 0.45,
+        wheelSpeed: [20, 20],
+        wheelMaterial: [3, 3],
       });
+    }
     case "landing": {
       const hit = 0.55 + 0.45 * smooth(t * 0.35);
       return restTelemetry({

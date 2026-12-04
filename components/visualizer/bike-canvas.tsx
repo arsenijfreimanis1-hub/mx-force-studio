@@ -10,9 +10,9 @@ import { ForceArrows } from "@/components/visualizer/force-arrows";
 import { MotionRig } from "@/components/visualizer/motion-rig";
 import type { RigPose } from "@/lib/mxb/motion";
 import type { RiderPose } from "@/lib/mxb/rider";
+import { rigPitchToThreeX, rigRollToThreeZ } from "@/lib/mxb/steering";
 import type { ForceId, ForceModel, Telemetry } from "@/lib/mxb/types";
 
-const DEG = Math.PI / 180;
 const ORBIT_FOV = 38;
 const POV_FOV = 68;
 const HOME_POS: [number, number, number] = [2.8, 1.35, 3.1];
@@ -180,13 +180,13 @@ export function BikeCanvas({
           visible={showPad}
         />
         <MotionRig pose={pose} structureVisible={showPad}>
-          <ExcBike telemetry={telemetry} rider={rider} engaged={engaged} />
+          <ExcBike telemetry={telemetry} pose={pose} rider={rider} engaged={engaged} />
           <ForceArrows
             forces={model.forces}
             massKg={model.massKg}
             hidden={hidden}
-            pitch={pose.pitch * DEG}
-            roll={pose.roll * DEG}
+            pitch={rigPitchToThreeX(pose.pitch)}
+            roll={rigRollToThreeZ(pose.roll)}
           />
         </MotionRig>
       </group>

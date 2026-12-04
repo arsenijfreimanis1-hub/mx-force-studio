@@ -5,8 +5,17 @@ import { useFrame } from "@react-three/fiber";
 import * as THREE from "three";
 import { Text } from "@react-three/drei";
 import type { Telemetry } from "@/lib/mxb/types";
-import { FRONT_R, REAR_R, REAR_Z } from "@/lib/mxb/defaults";
+import { FRONT_R, REAR_R, REAR_Z, REST_SUSP } from "@/lib/mxb/defaults";
 import { gripLocal, type RiderPose } from "@/lib/mxb/rider";
+import {
+  AXLE_LUG_OFFSET_M,
+  FORK_HALF_SPACING_M,
+  FORK_SAG_LENGTH_M,
+  STEERING_RAKE_RAD,
+  suspensionStrokeM,
+  TRIPLE_CLAMP_OFFSET_M,
+  TRIPLE_CLAMP_SPAN_M,
+} from "@/lib/mxb/steering";
 
 function metal(color: string, extras: THREE.MeshStandardMaterialParameters = {}) {
   return <meshStandardMaterial color={color} metalness={0.72} roughness={0.32} {...extras} />;
@@ -72,11 +81,17 @@ export function MotocrossBike({
   const rearSpin = useRef<THREE.Group>(null);
   const angle = useRef({ f: 0, r: 0 });
 
-  const suspFront = engaged ? telemetry.suspLength[0] : 0.205;
-  const suspRear = engaged ? telemetry.suspLength[1] : 0.208;
-  const forkTravel = Math.max(0, 0.31 - suspFront);
+  const suspFront = engaged ? telemetry.suspLength[0] : REST_SUSP[0];
+  const suspRear = engaged ? telemetry.suspLength[1] : REST_SUSP[1];
+  const forkStroke = suspensionStrokeM(suspFront, REST_SUSP[0], 0.31);
+  const shockStroke = suspensionStrokeM(suspRear, REST_SUSP[1], 0.315);
   const shockTravel = Math.max(0, 0.315 - suspRear);
   const steer = rider.steer;
+  const halfSpan = TRIPLE_CLAMP_SPAN_M * 0.5;
+  const xFork = FORK_HALF_SPACING_M;
+  const zOffset = TRIPLE_CLAMP_OFFSET_M;
+  const armLen = Math.hypot(xFork, zOffset);
+  const armAngle = Math.atan2(zOffset, xFork);
 
   useFrame((_, dt) => {
     if (!engaged) return;
@@ -86,11 +101,11 @@ export function MotocrossBike({
     if (rearSpin.current) rearSpin.current.rotation.x = angle.current.r;
   });
 
-  const swing = shockTravel * 0.55;
+  const swing = shockStroke * 0.55;
 
   return (
     <group>
-      <group position={[0, FRONT_R - forkTravel * 0.55, 0]}>
+      <group position={[0, FRONT_R - (forkStroke * 0.35 + shockStroke * 0.35), 0]}>
         {/* rear wheel */}
         <group position={[0, 0, REAR_Z]}>
           <KnobbyTire radius={REAR_R} width={0.12} spinRef={rearSpin} />
@@ -224,52 +239,91 @@ export function MotocrossBike({
           {metal("#a8a29e")}
         </mesh>
 
-        {/* steering head + forks */}
-        <group position={[0, 0.78, 0.48]} rotation={[0.48, 0, 0]}>
+        {/* steering head + two-arm triple-clamp linkage + twin forks */}
+        <group position={[0, 0.78, 0.48]} rotation={[-STEERING_RAKE_RAD, 0, 0]}>
           <group rotation={[0, steer, 0]}>
-            <mesh position={[0.08, -0.28 - forkTravel * 0.5, 0]}>
-              <cylinderGeometry args={[0.022, 0.022, 0.72 + forkTravel * 0.1, 10]} />
-              {metal("#e5e7eb")}
-            </mesh>
-            <mesh position={[-0.08, -0.28 - forkTravel * 0.5, 0]}>
-              <cylinderGeometry args={[0.022, 0.022, 0.72 + forkTravel * 0.1, 10]} />
-              {metal("#e5e7eb")}
-            </mesh>
-            <mesh position={[0.08, -0.02, 0]}>
-              <cylinderGeometry args={[0.03, 0.03, 0.28, 10]} />
-              {metal("#a1a1aa")}
-            </mesh>
-            <mesh position={[-0.08, -0.02, 0]}>
-              <cylinderGeometry args={[0.03, 0.03, 0.28, 10]} />
-              {metal("#a1a1aa")}
-            </mesh>
-            <mesh position={[0, 0.08, 0]}>
-              <boxGeometry args={[0.22, 0.04, 0.05]} />
+            {/* steering stem on real raked axis */}
+            <mesh position={[0, 0, 0]}>
+              <cylinderGeometry args={[0.015, 0.015, TRIPLE_CLAMP_SPAN_M + 0.04, 12]} />
               {metal("#d4d4d8")}
             </mesh>
-            <mesh position={[0, 0.18, -0.02]}>
+            {/* upper & lower two-arm triple clamps offset forward to twin fork tubes */}
+            {[halfSpan, -halfSpan].map((y, idx) => (
+              <group key={idx} position={[0, y, 0]}>
+                <mesh position={[0, 0, 0]}>
+                  <cylinderGeometry args={[0.022, 0.022, 0.026, 12]} />
+                  {metal("#a1a1aa")}
+                </mesh>
+                <mesh position={[xFork * 0.5, 0, zOffset * 0.5]} rotation={[0, -armAngle, 0]}>
+                  <boxGeometry args={[armLen, 0.022, 0.032]} />
+                  {metal("#d4d4d8")}
+                </mesh>
+                <mesh position={[-xFork * 0.5, 0, zOffset * 0.5]} rotation={[0, armAngle, 0]}>
+                  <boxGeometry args={[armLen, 0.022, 0.032]} />
+                  {metal("#d4d4d8")}
+                </mesh>
+                <mesh position={[xFork, 0, zOffset]}>
+                  <cylinderGeometry args={[0.032, 0.032, 0.028, 12]} />
+                  {metal("#a1a1aa")}
+                </mesh>
+                <mesh position={[-xFork, 0, zOffset]}>
+                  <cylinderGeometry args={[0.032, 0.032, 0.028, 12]} />
+                  {metal("#a1a1aa")}
+                </mesh>
+              </group>
+            ))}
+            {/* twin upper outer fork tubes */}
+            <mesh position={[xFork, -0.14, zOffset]}>
+              <cylinderGeometry args={[0.028, 0.028, 0.44, 12]} />
+              {metal("#a1a1aa")}
+            </mesh>
+            <mesh position={[-xFork, -0.14, zOffset]}>
+              <cylinderGeometry args={[0.028, 0.028, 0.44, 12]} />
+              {metal("#a1a1aa")}
+            </mesh>
+            {/* handlebars + grips + number plate */}
+            <mesh position={[0, halfSpan + 0.09, -0.01]}>
               <boxGeometry args={[0.72, 0.03, 0.03]} />
               {metal("#e5e7eb")}
             </mesh>
-            <mesh position={[0.36, 0.18, 0]}>
+            <mesh position={[0.36, halfSpan + 0.09, -0.01]}>
               <boxGeometry args={[0.04, 0.08, 0.09]} />
               {metal("#111827")}
             </mesh>
-            <mesh position={[-0.36, 0.18, 0]}>
+            <mesh position={[-0.36, halfSpan + 0.09, -0.01]}>
               <boxGeometry args={[0.04, 0.08, 0.09]} />
               {metal("#111827")}
             </mesh>
-            <mesh position={[0, 0.22, 0.04]}>
+            <mesh position={[0, halfSpan + 0.13, zOffset + 0.04]}>
               <boxGeometry args={[0.16, 0.08, 0.08]} />
               {metal("#1d4ed8")}
             </mesh>
-            <group position={[0, -0.62 - forkTravel, 0.12]}>
-              <KnobbyTire radius={FRONT_R} width={0.1} spinRef={frontSpin} />
-            </group>
-            <mesh position={[0, 0.42, 0.18]} rotation={[0.8, 0, 0]}>
-              <boxGeometry args={[0.2, 0.03, 0.22]} />
+            <mesh position={[0, -halfSpan - 0.04, zOffset + 0.18]} rotation={[0.35, 0, 0]}>
+              <boxGeometry args={[0.2, 0.03, 0.28]} />
               {metal("#fff7ed", { metalness: 0.25 })}
             </mesh>
+            {/* lower sliding fork legs + leading axle + front wheel (compress UP along fork axis) */}
+            <group position={[0, forkStroke, 0]}>
+              <mesh position={[xFork, -0.48, zOffset]}>
+                <cylinderGeometry args={[0.021, 0.021, 0.42, 10]} />
+                {metal("#e5e7eb")}
+              </mesh>
+              <mesh position={[-xFork, -0.48, zOffset]}>
+                <cylinderGeometry args={[0.021, 0.021, 0.42, 10]} />
+                {metal("#e5e7eb")}
+              </mesh>
+              {/* front axle clamped between both fork lugs */}
+              <mesh
+                position={[0, -FORK_SAG_LENGTH_M, zOffset + AXLE_LUG_OFFSET_M]}
+                rotation={[0, 0, Math.PI / 2]}
+              >
+                <cylinderGeometry args={[0.014, 0.014, xFork * 2 + 0.03, 10]} />
+                {metal("#78716c")}
+              </mesh>
+              <group position={[0, -FORK_SAG_LENGTH_M, zOffset + AXLE_LUG_OFFSET_M]}>
+                <KnobbyTire radius={FRONT_R} width={0.1} spinRef={frontSpin} />
+              </group>
+            </group>
           </group>
         </group>
 
@@ -319,14 +373,16 @@ function shoulderAt(
   const sp = Math.sin(rider.torsoPitch);
   const y1 = y * cp - z * sp;
   const z1 = y * sp + z * cp;
-  const cr = Math.cos(rider.torsoRoll);
-  const sr = Math.sin(rider.torsoRoll);
+  const cr = Math.cos(-rider.torsoRoll);
+  const sr = Math.sin(-rider.torsoRoll);
   return [hip[0] + x * cr - y1 * sr, hip[1] + x * sr + y1 * cr, hip[2] + z1];
 }
 
 export function RiderBody({ rider }: { rider: RiderPose }) {
+  // Negate lateral X/roll relative to rider.ts so rider counter-lean and level
+  // head align with MotionRig's shared Rz = -pose.roll*DEG convention.
   const hip: [number, number, number] = [
-    rider.hip[0] + rider.throwOffset[0],
+    -rider.hip[0] + rider.throwOffset[0],
     0.78 + rider.hip[1] + rider.throwOffset[1],
     -0.08 + rider.hip[2] + rider.throwOffset[2],
   ];
@@ -348,7 +404,8 @@ export function RiderBody({ rider }: { rider: RiderPose }) {
           0.2 * lock + (socket[1] - 0.42) * (1 - lock),
           -0.08 * lock + socket[2] * (1 - lock),
         ];
-        const kneeX = side < 0 ? rider.leftKneeX : rider.rightKneeX;
+        // side = +1 is rider left (+X), side = -1 is rider right (-X).
+        const kneeX = side > 0 ? -rider.leftKneeX : -rider.rightKneeX;
         const knee: [number, number, number] = [
           kneeX * lock + (socket[0] + side * 0.06) * (1 - lock),
           (socket[1] + peg[1]) / 2 + 0.02,
@@ -372,14 +429,14 @@ export function RiderBody({ rider }: { rider: RiderPose }) {
         rotation={[
           rider.torsoPitch + rider.tumble * 1.15,
           rider.tumble * 0.7,
-          rider.torsoRoll + rider.throwOffset[0] * rider.tumble,
+          -rider.torsoRoll + rider.throwOffset[0] * rider.tumble,
         ]}
       >
         <mesh position={[0, 0.2, 0.02]} castShadow>
           <boxGeometry args={[0.24, 0.32, 0.16]} />
           {metal("#0f172a", { metalness: 0.12, roughness: 0.62 })}
         </mesh>
-        <group position={[0, 0.44, 0.04]} rotation={[-0.15, 0, rider.headRoll]}>
+        <group position={[0, 0.44, 0.04]} rotation={[-0.15, 0, -rider.headRoll]}>
           <mesh castShadow>
             <sphereGeometry args={[0.11, 16, 16]} />
             {metal("#e2e8f0", { metalness: 0.4, roughness: 0.35 })}

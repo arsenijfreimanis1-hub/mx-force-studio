@@ -126,11 +126,14 @@ export function riderPose(
 
 /** Grip in the chassis group that also contains the rider (meters). */
 export function gripLocal(side: -1 | 1, steer: number): [number, number, number] {
-  const rake = 0.48;
+  const rake = (26.1 * Math.PI) / 180;
   const lx = side * 0.36;
   const ly = 0.18;
-  const lz = -0.02;
-  const y = 0.78 + ly * Math.cos(rake) - lz * Math.sin(rake);
-  const z = 0.48 + ly * Math.sin(rake) + lz * Math.cos(rake);
-  return [lx * Math.cos(steer), y, z - lx * Math.sin(steer)];
+  const lz = -0.01;
+  const rx = lx * Math.cos(steer) + lz * Math.sin(steer);
+  const rz = -lx * Math.sin(steer) + lz * Math.cos(steer);
+  // Forward-raked steering head Rx(-rake): local +Y points up-and-back.
+  const y = 0.78 + ly * Math.cos(rake) + rz * Math.sin(rake);
+  const z = 0.48 - ly * Math.sin(rake) + rz * Math.cos(rake);
+  return [rx, y, z];
 }
